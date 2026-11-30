@@ -226,6 +226,8 @@ export function Bulletin() {
 
             <div className="max-w-6xl mx-auto px-4 md:px-8 py-8">
                 <div className="grid grid-cols-1 lg:grid-cols-4 gap-8">
+                    {/* Add a string search here */}
+
                     {/* Sidebar - Filters */}
                     <div className="lg:col-span-1">
                         <div className="bg-white rounded-lg shadow-md p-6 sticky top-24">

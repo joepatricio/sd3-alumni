@@ -155,6 +155,40 @@ interface DbRawSchema {
     commentId: string;
     isLiked: boolean;
   }>;
+  accomplishmentStatuses?: Array<{
+    id?: string;
+    statusName: string;
+  }>;
+  accomplishmentCategories?: Array<{
+    id?: string;
+    categoryName: string;
+  }>;
+  accomplishments?: Array<{
+    id?: string;
+    userId: string;
+    accomplishmentStatusId: string;
+    accomplishmentCategoryId: string;
+    submissionBatchId: string;
+    title: string;
+    details?: string | null;
+    submittedAt?: string;
+    reviewDate?: string | null;
+    adminId?: string | null;
+    adminNotes?: string | null;
+    contactPhone?: string | null;
+    educationStatus?: string | null;
+    educationStatusOther?: string | null;
+    publicationConsent: string;
+    isBoardExam?: boolean;
+    examName?: string | null;
+    examYear?: number | null;
+    boardRank?: number | null;
+    boardRating?: number | null;
+    attachmentPath?: string | null;
+    attachmentOriginalName?: string | null;
+    attachmentMimeType?: string | null;
+    attachmentSize?: number | null;
+  }>;
 }
 
 function assignIds<T extends { id?: string }>(
@@ -185,10 +219,192 @@ async function main() {
   const rawData = fs.readFileSync(dbPath, 'utf8');
   const db: DbRawSchema = JSON.parse(rawData);
 
+  const forceReset = process.argv.includes('--force-reset');
+  const hasEntityDataInDbJson =
+    (db.users?.length ?? 0) > 0 ||
+    (db.admins?.length ?? 0) > 0 ||
+    (db.bulletins?.length ?? 0) > 0 ||
+    (db.events?.length ?? 0) > 0;
+  const existingUserCount = await prisma.user.count();
+  const existingAdminCount = await prisma.admin.count();
+  const preserveExistingData =
+    !forceReset && !hasEntityDataInDbJson && (existingUserCount > 0 || existingAdminCount > 0);
+
   console.log('Seeding Database...');
+
+  if (preserveExistingData) {
+    console.log(
+      `[Safe Seed Mode] Detected ${existingUserCount} existing users and ${existingAdminCount} existing admins while db.json entity arrays are empty. Skipping deleteMany and upserting missing lookup rows...`
+    );
+
+    const accomplishmentStatuses = assignIds(
+      (db.accomplishmentStatuses || []).map(as => ({ ...as })),
+      [(db.accomplishments || []) as unknown as Record<string, unknown>[]],
+      'accomplishmentStatusId'
+    );
+    for (const status of accomplishmentStatuses) {
+      const existing = await prisma.accomplishmentStatus.findFirst({
+        where: { OR: [{ id: status.id }, { statusName: status.statusName }] },
+      });
+      if (!existing) {
+        await prisma.accomplishmentStatus.create({
+          data: { id: status.id, statusName: status.statusName },
+        });
+      }
+    }
+
+    const accomplishmentCategories = assignIds(
+      (db.accomplishmentCategories || []).map(ac => ({ ...ac })),
+      [(db.accomplishments || []) as unknown as Record<string, unknown>[]],
+      'accomplishmentCategoryId'
+    );
+    for (const category of accomplishmentCategories) {
+      const existing = await prisma.accomplishmentCategory.findFirst({
+        where: { OR: [{ id: category.id }, { categoryName: category.categoryName }] },
+      });
+      if (!existing) {
+        await prisma.accomplishmentCategory.create({
+          data: { id: category.id, categoryName: category.categoryName },
+        });
+      }
+    }
+
+    for (const degree of assignIds((db.degrees || []).map(d => ({ ...d })), [], 'degreeId')) {
+      const existing = await prisma.degree.findFirst({
+        where: { OR: [{ id: degree.id }, { degreeAbbr: degree.degreeAbbr }] },
+      });
+      if (!existing) {
+        await prisma.degree.create({
+          data: { id: degree.id, degreeName: degree.degreeName, degreeAbbr: degree.degreeAbbr },
+        });
+      }
+    }
+
+    for (const cs of assignIds((db.connectionStatuses || []).map(x => ({ ...x })), [], 'connectionStatusId')) {
+      const existing = await prisma.connectionStatus.findFirst({
+        where: { OR: [{ id: cs.id }, { connectionName: cs.connectionName }] },
+      });
+      if (!existing) {
+        await prisma.connectionStatus.create({
+          data: { id: cs.id, connectionName: cs.connectionName },
+        });
+      }
+    }
+
+    for (const es of assignIds((db.eventStatuses || []).map(x => ({ ...x })), [], 'eventStatusId')) {
+      const existing = await prisma.eventStatus.findFirst({
+        where: { OR: [{ id: es.id }, { statusName: es.statusName }] },
+      });
+      if (!existing) {
+        await prisma.eventStatus.create({ data: { id: es.id, statusName: es.statusName } });
+      }
+    }
+
+    for (const cs of assignIds((db.contentStatuses || []).map(x => ({ ...x })), [], 'contentStatusId')) {
+      const existing = await prisma.contentStatus.findFirst({
+        where: { OR: [{ id: cs.id }, { statusName: cs.statusName }] },
+      });
+      if (!existing) {
+        await prisma.contentStatus.create({ data: { id: cs.id, statusName: cs.statusName } });
+      }
+    }
+
+    for (const us of assignIds((db.userStatuses || []).map(x => ({ ...x })), [], 'userStatusId')) {
+      const existing = await prisma.userStatus.findFirst({
+        where: { OR: [{ id: us.id }, { statusName: us.statusName }] },
+      });
+      if (!existing) {
+        await prisma.userStatus.create({ data: { id: us.id, statusName: us.statusName } });
+      }
+    }
+
+    for (const ds of assignIds((db.donationStatuses || []).map(x => ({ ...x })), [], 'donationStatusId')) {
+      const existing = await prisma.donationStatus.findFirst({
+        where: { OR: [{ id: ds.id }, { statusName: ds.statusName }] },
+      });
+      if (!existing) {
+        await prisma.donationStatus.create({ data: { id: ds.id, statusName: ds.statusName } });
+      }
+    }
+
+    for (const ec of assignIds((db.eventCategories || []).map(x => ({ ...x })), [], 'eventCategoryId')) {
+      const existing = await prisma.eventCategory.findFirst({
+        where: { OR: [{ id: ec.id }, { eventCategoryName: ec.eventCategoryName }] },
+      });
+      if (!existing) {
+        await prisma.eventCategory.create({
+          data: { id: ec.id, eventCategoryName: ec.eventCategoryName },
+        });
+      }
+    }
+
+    for (const bc of assignIds((db.bulletinCategories || []).map(x => ({ ...x })), [], 'bulletinCategoryId')) {
+      const existing = await prisma.bulletinCategory.findFirst({
+        where: { OR: [{ id: bc.id }, { bulletinCategoryName: bc.bulletinCategoryName }] },
+      });
+      if (!existing) {
+        await prisma.bulletinCategory.create({
+          data: { id: bc.id, bulletinCategoryName: bc.bulletinCategoryName },
+        });
+      }
+    }
+
+    for (const ps of assignIds((db.profileStatuses || []).map(x => ({ ...x })), [], 'profileStatusId')) {
+      const existing = await prisma.profileStatus.findFirst({
+        where: { OR: [{ id: ps.id }, { statusName: ps.statusName }] },
+      });
+      if (!existing) {
+        await prisma.profileStatus.create({ data: { id: ps.id, statusName: ps.statusName } });
+      }
+    }
+
+    const rawNt = db.notificationType || db.notificationTypes || [];
+    for (const nt of assignIds(rawNt.map(x => ({ ...x })), [], 'notificationTypeId')) {
+      const existing = await prisma.notificationType.findFirst({
+        where: { OR: [{ id: nt.id }, { notificationTypeName: nt.notificationTypeName }] },
+      });
+      if (!existing) {
+        await prisma.notificationType.create({
+          data: { id: nt.id, notificationTypeName: nt.notificationTypeName },
+        });
+      }
+    }
+
+    for (const ach of assignIds((db.achievements || []).map(x => ({ ...x })), [], 'achievementId')) {
+      const existing = await prisma.achievement.findFirst({
+        where: {
+          OR: [
+            { id: ach.id },
+            {
+              achievementCategory: ach.achievementCategory,
+              achievementTier: ach.achievementTier,
+            },
+          ],
+        },
+      });
+      if (!existing) {
+        await prisma.achievement.create({
+          data: {
+            id: ach.id,
+            achievementCategory: ach.achievementCategory,
+            achievementTier: ach.achievementTier,
+            achievementTitle: ach.achievementTitle,
+            achievementDescription: ach.achievementDescription,
+            achievementIcon: ach.achievementIcon,
+          },
+        });
+      }
+    }
+
+    console.log(
+      `Preserved existing ${existingUserCount} users and ${existingAdminCount} admins; ensured lookup tables including AccomplishmentStatus & AccomplishmentCategory.`
+    );
+    return;
+  }
 
   // Clear existing database tables in reverse dependency order
   await prisma.clefLog.deleteMany({});
+  await prisma.accomplishment.deleteMany({});
   await prisma.commentLike.deleteMany({});
   await prisma.bulletinLike.deleteMany({});
   await prisma.userAchievement.deleteMany({});
@@ -217,6 +433,8 @@ async function main() {
   await prisma.connectionStatus.deleteMany({});
   await prisma.degree.deleteMany({});
   await prisma.achievement.deleteMany({});
+  await prisma.accomplishmentCategory.deleteMany({});
+  await prisma.accomplishmentStatus.deleteMany({});
 
   const degrees = assignIds(
     (db.degrees || []).map(d => ({ ...d })),
@@ -359,6 +577,34 @@ async function main() {
       data: {
         id: notificationType.id,
         notificationTypeName: notificationType.notificationTypeName,
+      },
+    });
+  }
+
+  const accomplishmentStatuses = assignIds(
+    (db.accomplishmentStatuses || []).map(as => ({ ...as })),
+    [(db.accomplishments || []) as unknown as Record<string, unknown>[]],
+    'accomplishmentStatusId'
+  );
+  for (const accomplishmentStatus of accomplishmentStatuses) {
+    await prisma.accomplishmentStatus.create({
+      data: {
+        id: accomplishmentStatus.id,
+        statusName: accomplishmentStatus.statusName,
+      },
+    });
+  }
+
+  const accomplishmentCategories = assignIds(
+    (db.accomplishmentCategories || []).map(ac => ({ ...ac })),
+    [(db.accomplishments || []) as unknown as Record<string, unknown>[]],
+    'accomplishmentCategoryId'
+  );
+  for (const accomplishmentCategory of accomplishmentCategories) {
+    await prisma.accomplishmentCategory.create({
+      data: {
+        id: accomplishmentCategory.id,
+        categoryName: accomplishmentCategory.categoryName,
       },
     });
   }
@@ -659,6 +905,38 @@ async function main() {
         userId: commentLike.userId,
         commentId: commentLike.commentId,
         isLiked: Boolean(commentLike.isLiked),
+      },
+    });
+  }
+
+  for (const accomplishment of db.accomplishments || []) {
+    const { submittedAt, reviewDate, adminId, ...rest } = accomplishment;
+    await prisma.accomplishment.create({
+      data: {
+        ...(rest.id ? { id: rest.id } : {}),
+        userId: rest.userId,
+        accomplishmentStatusId: rest.accomplishmentStatusId,
+        accomplishmentCategoryId: rest.accomplishmentCategoryId,
+        submissionBatchId: rest.submissionBatchId,
+        title: rest.title,
+        details: rest.details ?? null,
+        submittedAt: submittedAt ? new Date(submittedAt) : new Date(),
+        reviewDate: reviewDate ? new Date(reviewDate) : null,
+        adminId: adminId ? (adminIdMap[adminId] || adminId) : null,
+        adminNotes: rest.adminNotes ?? null,
+        contactPhone: rest.contactPhone ?? null,
+        educationStatus: rest.educationStatus ?? null,
+        educationStatusOther: rest.educationStatusOther ?? null,
+        publicationConsent: rest.publicationConsent,
+        isBoardExam: Boolean(rest.isBoardExam),
+        examName: rest.examName ?? null,
+        examYear: rest.examYear ?? null,
+        boardRank: rest.boardRank ?? null,
+        boardRating: rest.boardRating ?? null,
+        attachmentPath: rest.attachmentPath ?? null,
+        attachmentOriginalName: rest.attachmentOriginalName ?? null,
+        attachmentMimeType: rest.attachmentMimeType ?? null,
+        attachmentSize: rest.attachmentSize ?? null,
       },
     });
   }

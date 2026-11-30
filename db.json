@@ -315,6 +315,50 @@
             "id": "8Y9aHvzWQn"
         }
     ],
+    "accomplishmentStatuses": [
+        {
+            "statusName": "Review",
+            "id": "acStatRev1"
+        },
+        {
+            "statusName": "Verified",
+            "id": "acStatVer2"
+        },
+        {
+            "statusName": "Dubious",
+            "id": "acStatDub3"
+        },
+        {
+            "statusName": "Archived",
+            "id": "acStatArc4"
+        }
+    ],
+    "accomplishmentCategories": [
+        {
+            "categoryName": "Board / Licensure Exam",
+            "id": "acCatBrd01"
+        },
+        {
+            "categoryName": "Postgraduate Studies",
+            "id": "acCatPgs02"
+        },
+        {
+            "categoryName": "Research Grant",
+            "id": "acCatRes03"
+        },
+        {
+            "categoryName": "Speaking Immersion",
+            "id": "acCatSpk04"
+        },
+        {
+            "categoryName": "Award / Honor",
+            "id": "acCatAwd05"
+        },
+        {
+            "categoryName": "Other",
+            "id": "acCatOth06"
+        }
+    ],
     "users": [],
     "userAuths": [],
     "records": [],
@@ -330,5 +374,6 @@
     "donations": [],
     "userRsvps": [],
     "bulletinLikes": [],
-    "commentLikes": []
+    "commentLikes": [],
+    "accomplishments": []
 }

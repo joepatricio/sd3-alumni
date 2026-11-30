@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate, Link, useLocation } from 'react-router-dom';
-import { Calendar, Award, Heart, Loader2, Mail, Phone, MapPin, Briefcase, MessageSquare, FileText, User, NonBinary, Mars, Venus } from 'lucide-react';
+import { Calendar, Award, Heart, Loader2, Mail, Phone, MapPin, Briefcase, MessageSquare, FileText, User, NonBinary, Mars, Venus, ClipboardCheck } from 'lucide-react';
 import { ProfileHeader } from '@components/user/ProfileHeader';
 import { api, AchievementIconMap, useProfileRoute, type ProfileData, type UserStatisticsData, type User as UserEntity, type UserConnectionData, type UserAchievementData, type BulletinData, type BulletinCommentData, type EventData, type RSVPData } from '@/app/views/api';
 import { useAuth } from '@/app/views/auth';
@@ -529,6 +529,29 @@ export function Profile({ isAdminPreview: isAdminPreviewProp = false }: ProfileP
                                 </div>
                                 {achievements.length === 0 && <p className="text-sm text-gray-500">No achievements yet.</p>}
                             </div>
+
+                            {effectiveIsOwner && (
+                                <div className="bg-white rounded-lg shadow-sm p-5 border border-amber-200/80">
+                                    <div className="flex items-start justify-between gap-3 mb-3">
+                                        <div>
+                                            <h3 className="font-bold text-lg text-gray-900">Self-Reported Accomplishments</h3>
+                                            <p className="text-xs text-gray-500 mt-0.5">
+                                                Submit board exam results, degrees, grants, or awards for verification.
+                                            </p>
+                                        </div>
+                                        <div className="p-2 rounded-lg bg-brand-primary/10 text-brand-primary shrink-0">
+                                            <ClipboardCheck className="w-5 h-5" />
+                                        </div>
+                                    </div>
+                                    <Link
+                                        to="/accomplishments"
+                                        className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-brand-primary hover:bg-brand-primary-hover text-white font-semibold text-sm transition-colors shadow-xs"
+                                    >
+                                        <ClipboardCheck className="w-4 h-4" />
+                                        Submit &amp; Manage Accomplishments
+                                    </Link>
+                                </div>
+                            )}
 
                             {(statsData?.donatedAmount ?? 0) > 0 && (
                                 <div className="relative overflow-hidden grid grid-cols-4 items-center gap-4 bg-gradient-to-br from-white to-gray-50/50 rounded-2xl p-6 shadow-sm border border-white transition-all hover:shadow-[0_8px_30px_rgb(0,0,0,0.08)]">

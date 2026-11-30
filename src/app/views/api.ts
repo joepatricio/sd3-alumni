@@ -348,6 +348,102 @@ export interface AdminUserRow {
     rawExpiryDate?: number;
 }
 
+export type PublicationConsent = 'full_name' | 'general_terms' | 'internal_only';
+
+export const PUBLICATION_CONSENT_OPTIONS: ReadonlyArray<{ value: PublicationConsent; label: string }> = [
+    {
+        value: 'full_name',
+        label: 'Yes, you may feature my achievements with my full name and details.',
+    },
+    {
+        value: 'general_terms',
+        label: 'Yes, you may feature my achievements, but please use general terms (e.g., "an alumnus/alumna achieved...").',
+    },
+    {
+        value: 'internal_only',
+        label: 'No, only for internal purposes (e.g., alumni records, reports).',
+    },
+];
+
+export function getPublicationConsentLabel(consent?: string | null): string {
+    if (!consent) return 'Not specified';
+    const found = PUBLICATION_CONSENT_OPTIONS.find(opt => opt.value === consent);
+    return found ? found.label : consent;
+}
+
+export type EducationStatusCode = '1' | '2' | '3' | '4' | '5';
+
+export const EDUCATION_STATUS_OPTIONS: ReadonlyArray<{ code: EducationStatusCode; label: string }> = [
+    { code: '1', label: 'Undergraduate degree holder' },
+    { code: '2', label: "Master's degree holder" },
+    { code: '3', label: 'Pursuing a doctorate degree' },
+    { code: '4', label: 'Doctorate degree holder' },
+    { code: '5', label: 'Others, please specify' },
+];
+
+export function getEducationStatusLabel(codeOrLabel?: string | null, other?: string | null): string {
+    const raw = (codeOrLabel || '').trim();
+    if (!raw) return 'Not specified';
+
+    const matched = EDUCATION_STATUS_OPTIONS.find(
+        opt => opt.code === raw || raw.startsWith(`${opt.code}.`) || opt.label.toLowerCase() === raw.toLowerCase()
+    );
+
+    const otherText = (other || '').trim();
+    if (matched) {
+        if (matched.code === '5' && otherText) {
+            return `Others: ${otherText}`;
+        }
+        return `${matched.code}. ${matched.label}`;
+    }
+
+    if (otherText) {
+        return `${raw}: ${otherText}`;
+    }
+    return raw;
+}
+
+export interface AccomplishmentStatusData {
+    id: string;
+    statusName: string;
+}
+
+export interface AccomplishmentCategoryData {
+    id: string;
+    categoryName: string;
+}
+
+export interface AccomplishmentData {
+    id: string;
+    userId: string;
+    accomplishmentStatusId: string;
+    accomplishmentCategoryId: string;
+    submissionBatchId: string;
+    title: string;
+    details?: string | null;
+    submittedAt: string;
+    reviewDate?: string | null;
+    adminId?: string | null;
+    adminNotes?: string | null;
+    contactPhone?: string | null;
+    educationStatus?: string | null;
+    educationStatusOther?: string | null;
+    publicationConsent: PublicationConsent;
+    isBoardExam: boolean;
+    examName?: string | null;
+    examYear?: number | null;
+    boardRank?: number | null;
+    boardRating?: number | null;
+    attachmentPath?: string | null;
+    attachmentOriginalName?: string | null;
+    attachmentMimeType?: string | null;
+    attachmentSize?: number | null;
+    status?: AccomplishmentStatusData;
+    category?: AccomplishmentCategoryData;
+    admin?: { id: string; username: string } | null;
+    user?: User;
+}
+
 export interface PaginatedResponse<T> {
     first?: number;
     prev?: number | null;

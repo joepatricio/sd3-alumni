@@ -42,21 +42,26 @@ export function formatDate(
 
 
 export function getStatusColor(statusName: string): string {
-    const format = statusName.toLowerCase().trim();
+    const format = (statusName || '').toLowerCase().trim();
     switch (format) {
         case 'completed':
         case 'accepted':
         case 'approved':
+        case 'verified':
             return 'bg-green-100 text-green-700';
         case 'processing':
         case 'pending':
+        case 'review':
             return 'bg-yellow-100 text-yellow-700';
         case 'failed':
         case 'blocked':
         case 'rejected':
         case 'banned':
         case 'suspended':
+        case 'dubious':
             return 'bg-red-100 text-red-700';
+        case 'archived':
+            return 'bg-slate-100 text-slate-700';
         case 'official':
             return 'bg-blue-100 text-blue-700';
         default:

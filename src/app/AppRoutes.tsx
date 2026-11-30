@@ -28,6 +28,7 @@ const UserEvents = lazy(() => import('@/assets/UserEvents').then(m => ({ default
 const Achievements = lazy(() => import('@pages/user/Achievements').then(m => ({ default: m.Achievements })));
 const AlumniDirectory = lazy(() => import('@pages/user/AlumniDirectory').then(m => ({ default: m.AlumniDirectory })));
 const Notifications = lazy(() => import('@pages/user/Notifications').then(m => ({ default: m.Notifications })));
+const Accomplishments = lazy(() => import('@pages/user/Accomplishments').then(m => ({ default: m.Accomplishments })));
 
     export const adminLoaders: Record<string, () => Promise < { default: ComponentType } >> = {
     '/admin': () => import('@pages/admin/AdminDashboard').then(m => ({ default: m.AdminDashboard })),
@@ -95,6 +96,7 @@ export default function AppRoutes() {
                     <Route path="/profile/events" element={withSuspense(UserEvents)} />
                     <Route path="/profile/achievements" element={withSuspense(Achievements)} />
                     <Route path="/profile/achievements/:id" element={withSuspense(Achievements)} />
+                    <Route path="/accomplishments" element={withSuspense(Accomplishments)} />
                 </Route>
             </Route>
 

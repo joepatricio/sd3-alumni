@@ -242,14 +242,130 @@ app.use('/images', express.static(imagesDir));
 
 // Legacy fallback: Redirect static assets requested under /uploads to /images if they exist in /images
 // Bruh idk probably safe to remove
+const uploadsBaseDir = fs.existsSync(path.resolve(process.cwd(), 'uploads'))
+    ? path.resolve(process.cwd(), 'uploads')
+    : path.resolve(PROJECT_ROOT, 'uploads');
+const accomplishmentsDir = path.resolve(uploadsBaseDir, 'accomplishments');
+const accomplishmentsDirLower = accomplishmentsDir.toLowerCase();
+const uploadsBaseDirLower = uploadsBaseDir.toLowerCase();
+const pathSepLower = path.sep.toLowerCase();
+
+const uploadsBaseDirReal = fs.existsSync(uploadsBaseDir)
+    ? fs.realpathSync.native(uploadsBaseDir)
+    : path.resolve(uploadsBaseDir);
+const accomplishmentsDirReal = fs.existsSync(accomplishmentsDir)
+    ? fs.realpathSync.native(accomplishmentsDir)
+    : path.join(uploadsBaseDirReal, 'accomplishments');
+
+function resolveCanonicalWithNative(target) {
+    const resolvedTarget = path.resolve(target);
+    const trailingSegments = [];
+    let cursor = resolvedTarget;
+
+    while (!fs.existsSync(cursor)) {
+        const parent = path.dirname(cursor);
+        if (parent === cursor) {
+            return null;
+        }
+        trailingSegments.unshift(path.basename(cursor));
+        cursor = parent;
+    }
+
+    const realAncestor = fs.realpathSync.native(cursor);
+    return trailingSegments.length > 0
+        ? path.join(realAncestor, ...trailingSegments)
+        : realAncestor;
+}
+
+app.use('/uploads/accomplishments', (req, res) => {
+    return res.status(403).json({ error: 'Forbidden: Direct access to accomplishment attachments is not allowed' });
+});
+
 app.use('/uploads', (req, res, next) => {
+    const forbidden = () => res.status(403).json({ error: 'Forbidden: Direct access to accomplishment attachments is not allowed' });
+
+    let decodedPath = req.path || '/';
+    try {
+        for (let i = 0; i < 5; i++) {
+            const nextDecoded = decodeURIComponent(decodedPath);
+            if (nextDecoded === decodedPath) break;
+            decodedPath = nextDecoded;
+        }
+    } catch {
+        return forbidden();
+    }
+
+    if (decodedPath.includes('\0')) {
+        return forbidden();
+    }
+
+    const normalizedSlashes = decodedPath.replace(/\\/g, '/');
+    if (/(?:^|\/)\.\.(?:\/|$)/.test(normalizedSlashes)) {
+        return forbidden();
+    }
+
+    const relPath = normalizedSlashes.replace(/^\/+/, '');
+    const pathSegments = relPath.split('/').filter(Boolean);
+    for (const seg of pathSegments) {
+        if (seg.includes('~') || seg.includes(':') || /^accomplishments(?:[\s.;]|$)/i.test(seg)) {
+            return forbidden();
+        }
+    }
+
+    const targetPath = path.resolve(uploadsBaseDir, relPath);
+    const targetPathLower = targetPath.toLowerCase();
+
+    const isInsideUploads =
+        targetPathLower === uploadsBaseDirLower ||
+        targetPathLower.startsWith(uploadsBaseDirLower + pathSepLower);
+    const isInsideAccomplishments =
+        targetPathLower === accomplishmentsDirLower ||
+        targetPathLower.startsWith(accomplishmentsDirLower + pathSepLower);
+
+    if (!isInsideUploads || isInsideAccomplishments) {
+        return forbidden();
+    }
+
+    let canonicalTarget;
+    let currentUploadsBaseDirReal;
+    let currentAccomplishmentsDirReal;
+    try {
+        canonicalTarget = resolveCanonicalWithNative(targetPath);
+        if (!canonicalTarget) {
+            return forbidden();
+        }
+        currentUploadsBaseDirReal = fs.existsSync(uploadsBaseDir)
+            ? fs.realpathSync.native(uploadsBaseDir)
+            : uploadsBaseDirReal;
+        currentAccomplishmentsDirReal = fs.existsSync(accomplishmentsDir)
+            ? fs.realpathSync.native(accomplishmentsDir)
+            : path.join(currentUploadsBaseDirReal, 'accomplishments');
+    } catch {
+        return forbidden();
+    }
+
+    const canonicalTargetLower = canonicalTarget.toLowerCase();
+    const currentUploadsBaseDirRealLower = currentUploadsBaseDirReal.toLowerCase();
+    const currentAccomplishmentsDirRealLower = currentAccomplishmentsDirReal.toLowerCase();
+
+    const isInsideUploadsReal =
+        canonicalTargetLower === currentUploadsBaseDirRealLower ||
+        canonicalTargetLower.startsWith(currentUploadsBaseDirRealLower + pathSepLower);
+    const isInsideAccomplishmentsReal =
+        canonicalTargetLower === currentAccomplishmentsDirRealLower ||
+        canonicalTargetLower.startsWith(currentAccomplishmentsDirRealLower + pathSepLower);
+
+    if (!isInsideUploadsReal || isInsideAccomplishmentsReal) {
+        return forbidden();
+    }
+
     const staticFilePath = path.join(imagesDir, req.path);
     if (!req.path.startsWith('/upload-') && fs.existsSync(staticFilePath)) {
         return res.redirect(`/images${req.path}`);
     }
     next();
 });
-app.use('/uploads', express.static('uploads'));
+app.use('/uploads', express.static(uploadsBaseDir));
 
 const storage = multer.diskStorage({
     destination: function (req, file, cb) {
@@ -947,6 +1063,489 @@ app.post('/api/events/:id/conclude', authenticateToken, async (req, res) => {
     } catch (error) {
         console.error("Error in concluding event: " + error);
         res.status(500).json({ error: 'Failed to conclude event' });
+    }
+});
+
+// =======================
+// ACCOMPLISHMENTS ROUTES (AUTHENTICATED ALUMNI & PRIVATE ATTACHMENTS)
+// =======================
+
+const ACCOMPLISHMENT_ALLOWED_MIME_EXT = {
+    'application/pdf': ['.pdf'],
+    'image/jpeg': ['.jpg', '.jpeg'],
+    'image/png': ['.png'],
+    'image/webp': ['.webp']
+};
+
+const ACCOMPLISHMENT_RESTRICTED_STATUSES = new Set(['Suspended', 'Banned', 'Pending', 'Deactivated']);
+const ACCOMPLISHMENT_PUBLICATION_CONSENTS = new Set(['full_name', 'general_terms', 'internal_only']);
+
+const cleanupUploadedFiles = (files) => {
+    if (!files) return;
+    const fileList = Array.isArray(files)
+        ? files
+        : Object.values(files).flat();
+    for (const file of fileList) {
+        if (file?.path) {
+            try {
+                if (fs.existsSync(file.path)) {
+                    fs.unlinkSync(file.path);
+                }
+            } catch (unlinkErr) {
+                console.warn('Failed to cleanup uploaded accomplishment file:', file.path, unlinkErr.message);
+            }
+        }
+    }
+};
+
+const accomplishmentStorage = multer.diskStorage({
+    destination: (req, file, cb) => {
+        try {
+            if (!req.user?.id) {
+                return cb(new Error('Unauthorized'));
+            }
+            const userDir = path.resolve(uploadsBaseDir, 'accomplishments', req.user.id);
+            fs.mkdirSync(userDir, { recursive: true });
+            cb(null, userDir);
+        } catch (err) {
+            cb(err);
+        }
+    },
+    filename: (req, file, cb) => {
+        const mime = String(file.mimetype || '').toLowerCase();
+        const ext = path.extname(String(file.originalname || '')).toLowerCase();
+        const allowedExts = ACCOMPLISHMENT_ALLOWED_MIME_EXT[mime] || [];
+        const safeExt = allowedExts.includes(ext) ? ext : (allowedExts[0] || '');
+        cb(null, `${uuidv4()}${safeExt}`);
+    }
+});
+
+const accomplishmentUpload = multer({
+    storage: accomplishmentStorage,
+    limits: { fileSize: 10 * 1024 * 1024, files: 5 },
+    fileFilter: (req, file, cb) => {
+        const mime = String(file.mimetype || '').toLowerCase();
+        const ext = path.extname(String(file.originalname || '')).toLowerCase();
+        const allowedExts = ACCOMPLISHMENT_ALLOWED_MIME_EXT[mime];
+        if (!allowedExts || !allowedExts.includes(ext)) {
+            return cb(new Error('Invalid file type. Only PDF, JPG, PNG, and WEBP files with matching extensions are allowed.'));
+        }
+        cb(null, true);
+    }
+});
+
+const accomplishmentUploadFields = Array.from({ length: 5 }, (_, i) => ({
+    name: `attachment_${i}`,
+    maxCount: 1
+}));
+
+const requireActiveAccomplishmentUser = async (req, res, next) => {
+    try {
+        const user = await prisma.user.findUnique({
+            where: { id: req.user.id },
+            include: { userStatus: true, profile: true }
+        });
+        if (!user) {
+            return res.status(404).json({ error: 'User not found' });
+        }
+        const statusName = user.userStatus?.statusName;
+        if (statusName && ACCOMPLISHMENT_RESTRICTED_STATUSES.has(statusName)) {
+            return res.status(403).json({ error: `Accounts with status "${statusName}" cannot submit accomplishments` });
+        }
+        req.accomplishmentUser = user;
+        next();
+    } catch (error) {
+        console.error('Error verifying user status for accomplishments:', error);
+        res.status(500).json({ error: 'Failed to verify user account status' });
+    }
+};
+
+const handleAccomplishmentUpload = (req, res, next) => {
+    accomplishmentUpload.fields(accomplishmentUploadFields)(req, res, (err) => {
+        if (err) {
+            cleanupUploadedFiles(req.files);
+            if (err instanceof multer.MulterError) {
+                if (err.code === 'LIMIT_FILE_SIZE') {
+                    return res.status(400).json({ error: 'Attachment exceeds the maximum allowed size of 10 MB' });
+                }
+                if (err.code === 'LIMIT_FILE_COUNT') {
+                    return res.status(400).json({ error: 'Maximum of 5 attachments allowed per submission' });
+                }
+                if (err.code === 'LIMIT_UNEXPECTED_FILE') {
+                    return res.status(400).json({ error: 'Invalid attachment field or more than one attachment provided for an entry' });
+                }
+                return res.status(400).json({ error: err.message });
+            }
+            return res.status(400).json({ error: err.message || 'Invalid file upload' });
+        }
+        next();
+    });
+};
+
+app.post(
+    '/api/accomplishments',
+    authenticateToken,
+    contentLimiter,
+    requireActiveAccomplishmentUser,
+    handleAccomplishmentUpload,
+    async (req, res) => {
+        try {
+            const userId = req.user.id;
+            const userDir = path.resolve(uploadsBaseDir, 'accomplishments', userId);
+            fs.mkdirSync(userDir, { recursive: true });
+
+            let entries = req.body?.entries;
+            if (typeof entries === 'string') {
+                try {
+                    entries = JSON.parse(entries);
+                } catch {
+                    cleanupUploadedFiles(req.files);
+                    return res.status(400).json({ error: 'Invalid entries JSON payload' });
+                }
+            }
+
+            if (!Array.isArray(entries) || entries.length < 1 || entries.length > 5) {
+                cleanupUploadedFiles(req.files);
+                return res.status(400).json({ error: 'You must submit between 1 and 5 accomplishments at once' });
+            }
+
+            for (let i = entries.length; i < 5; i++) {
+                if (req.files?.[`attachment_${i}`]?.length > 0) {
+                    cleanupUploadedFiles(req.files);
+                    return res.status(400).json({ error: `Unexpected attachment at slot attachment_${i}` });
+                }
+            }
+
+            const publicationConsent = String(req.body?.publicationConsent || '').trim();
+            if (!ACCOMPLISHMENT_PUBLICATION_CONSENTS.has(publicationConsent)) {
+                cleanupUploadedFiles(req.files);
+                return res.status(400).json({ error: 'Valid publicationConsent (full_name, general_terms, or internal_only) is required' });
+            }
+
+            const educationStatus = String(req.body?.educationStatus || '').trim();
+            if (!educationStatus) {
+                cleanupUploadedFiles(req.files);
+                return res.status(400).json({ error: 'Current education status is required' });
+            }
+
+            const rawEducationOther = typeof req.body?.educationStatusOther === 'string'
+                ? req.body.educationStatusOther.trim()
+                : '';
+            const requiresOtherDetail =
+                educationStatus === '5' ||
+                educationStatus.toLowerCase().startsWith('5.') ||
+                educationStatus.toLowerCase().includes('other');
+            if (requiresOtherDetail && !rawEducationOther) {
+                cleanupUploadedFiles(req.files);
+                return res.status(400).json({ error: 'Please specify your education status when selecting Others' });
+            }
+
+            const contactPhone = typeof req.body?.contactPhone === 'string' && req.body.contactPhone.trim()
+                ? req.body.contactPhone.trim()
+                : null;
+            const updateProfilePhone =
+                req.body?.updateProfilePhone === true || req.body?.updateProfilePhone === 'true';
+
+            const [categories, reviewStatus] = await Promise.all([
+                prisma.accomplishmentCategory.findMany(),
+                prisma.accomplishmentStatus.findFirst({ where: { statusName: 'Review' } })
+            ]);
+
+            if (!reviewStatus) {
+                cleanupUploadedFiles(req.files);
+                return res.status(500).json({ error: 'Accomplishment Review status is not configured in the database' });
+            }
+
+            const categoryById = new Map(categories.map(c => [c.id, c]));
+            const categoryByName = new Map(categories.map(c => [c.categoryName.toLowerCase(), c]));
+
+            const preparedEntries = [];
+            for (let i = 0; i < entries.length; i++) {
+                const entry = entries[i] || {};
+                const title = typeof entry.title === 'string' ? entry.title.trim() : '';
+                if (!title) {
+                    cleanupUploadedFiles(req.files);
+                    return res.status(400).json({ error: `Accomplishment #${i + 1} title is required` });
+                }
+
+                const matchedCategory =
+                    (entry.accomplishmentCategoryId && categoryById.get(String(entry.accomplishmentCategoryId))) ||
+                    (typeof entry.category === 'string' && categoryByName.get(entry.category.trim().toLowerCase())) ||
+                    null;
+
+                if (!matchedCategory) {
+                    cleanupUploadedFiles(req.files);
+                    return res.status(400).json({ error: `Accomplishment #${i + 1} has an invalid category` });
+                }
+
+                const details = typeof entry.details === 'string' && entry.details.trim()
+                    ? entry.details.trim()
+                    : null;
+
+                const isBoardCategory = matchedCategory.categoryName === 'Board / Licensure Exam';
+                const isBoardExam = isBoardCategory || entry.isBoardExam === true || entry.isBoardExam === 'true';
+
+                let examName = null;
+                let examYear = null;
+                let boardRank = null;
+                let boardRating = null;
+
+                if (isBoardExam) {
+                    examName = typeof entry.examName === 'string' ? entry.examName.trim() : '';
+                    if (!examName) {
+                        cleanupUploadedFiles(req.files);
+                        return res.status(400).json({ error: `Accomplishment #${i + 1} examName is required for Board / Licensure Exam entries` });
+                    }
+
+                    if (entry.examYear !== undefined && entry.examYear !== null && String(entry.examYear).trim() !== '') {
+                        const parsedYear = Number(entry.examYear);
+                        if (!Number.isInteger(parsedYear) || parsedYear < 1950 || parsedYear > 2100) {
+                            cleanupUploadedFiles(req.files);
+                            return res.status(400).json({ error: `Accomplishment #${i + 1} examYear must be a valid integer year (1950-2100)` });
+                        }
+                        examYear = parsedYear;
+                    }
+
+                    if (entry.boardRank !== undefined && entry.boardRank !== null && String(entry.boardRank).trim() !== '') {
+                        const parsedRank = Number(entry.boardRank);
+                        if (!Number.isInteger(parsedRank) || parsedRank < 1) {
+                            cleanupUploadedFiles(req.files);
+                            return res.status(400).json({ error: `Accomplishment #${i + 1} boardRank must be a positive integer` });
+                        }
+                        boardRank = parsedRank;
+                    }
+
+                    if (entry.boardRating !== undefined && entry.boardRating !== null && String(entry.boardRating).trim() !== '') {
+                        const parsedRating = Number(entry.boardRating);
+                        if (!Number.isFinite(parsedRating) || parsedRating < 0 || parsedRating > 100) {
+                            cleanupUploadedFiles(req.files);
+                            return res.status(400).json({ error: `Accomplishment #${i + 1} boardRating must be a number between 0 and 100` });
+                        }
+                        boardRating = parsedRating;
+                    }
+                }
+
+                const uploadedFile = req.files?.[`attachment_${i}`]?.[0] || null;
+                preparedEntries.push({
+                    userId,
+                    accomplishmentStatusId: reviewStatus.id,
+                    accomplishmentCategoryId: matchedCategory.id,
+                    title,
+                    details,
+                    contactPhone,
+                    educationStatus,
+                    educationStatusOther: rawEducationOther || null,
+                    publicationConsent,
+                    isBoardExam,
+                    examName,
+                    examYear,
+                    boardRank,
+                    boardRating,
+                    attachmentPath: uploadedFile ? `uploads/accomplishments/${userId}/${uploadedFile.filename}` : null,
+                    attachmentOriginalName: uploadedFile ? uploadedFile.originalname : null,
+                    attachmentMimeType: uploadedFile ? uploadedFile.mimetype : null,
+                    attachmentSize: uploadedFile ? uploadedFile.size : null
+                });
+            }
+
+            const submissionBatchId = uuidv4();
+            const createdAccomplishments = await prisma.$transaction(async (tx) => {
+                const created = [];
+                for (const item of preparedEntries) {
+                    const row = await tx.accomplishment.create({
+                        data: {
+                            ...item,
+                            submissionBatchId
+                        },
+                        include: {
+                            status: true,
+                            category: true,
+                            admin: { select: { id: true, username: true } }
+                        }
+                    });
+                    created.push(row);
+                }
+
+                if (updateProfilePhone && contactPhone) {
+                    await tx.profile.updateMany({
+                        where: { userId },
+                        data: { phone: contactPhone }
+                    });
+                }
+
+                const notifText = created.length === 1
+                    ? `Your accomplishment "${created[0].title}" has been submitted and is currently under review.`
+                    : `Your ${created.length} accomplishments have been submitted and are currently under review.`;
+                await createNotification(tx, userId, notifText, '/accomplishments');
+
+                return created;
+            });
+
+            adminDashboardStatsCache = null;
+
+            return res.status(201).json({
+                submissionBatchId,
+                accomplishments: createdAccomplishments
+            });
+        } catch (error) {
+            cleanupUploadedFiles(req.files);
+            console.error('Error submitting accomplishments:', error);
+            return res.status(500).json({ error: 'Failed to submit accomplishments' });
+        }
+    }
+);
+
+app.get('/api/accomplishments/me', authenticateToken, async (req, res) => {
+    try {
+        const accomplishments = await prisma.accomplishment.findMany({
+            where: { userId: req.user.id },
+            orderBy: { submittedAt: 'desc' },
+            include: {
+                status: true,
+                category: true,
+                admin: { select: { id: true, username: true } }
+            }
+        });
+        return res.json(accomplishments);
+    } catch (error) {
+        console.error('Error fetching user accomplishments:', error);
+        return res.status(500).json({ error: 'Failed to fetch accomplishments' });
+    }
+});
+
+app.delete('/api/accomplishments/:id', authenticateToken, async (req, res) => {
+    try {
+        const existing = await prisma.accomplishment.findUnique({
+            where: { id: req.params.id },
+            include: { status: true }
+        });
+
+        if (!existing) {
+            return res.status(404).json({ error: 'Accomplishment not found' });
+        }
+        if (existing.userId !== req.user.id) {
+            return res.status(403).json({ error: 'Forbidden: You may only withdraw your own accomplishments' });
+        }
+        if (existing.status?.statusName !== 'Review') {
+            return res.status(400).json({ error: 'Only accomplishments in Review status can be withdrawn' });
+        }
+
+        await prisma.accomplishment.delete({
+            where: { id: existing.id }
+        });
+
+        adminDashboardStatsCache = null;
+
+        if (existing.attachmentPath) {
+            const userDir = path.resolve(uploadsBaseDir, 'accomplishments', existing.userId);
+            const normalizedRel = String(existing.attachmentPath).replace(/^[/\\]+/, '');
+            const resolvedPath = path.resolve(
+                normalizedRel.startsWith('uploads') ? path.dirname(uploadsBaseDir) : uploadsBaseDir,
+                normalizedRel
+            );
+            if (resolvedPath.startsWith(userDir + path.sep) && fs.existsSync(resolvedPath)) {
+                try {
+                    fs.unlinkSync(resolvedPath);
+                } catch (unlinkErr) {
+                    console.warn('Failed to unlink withdrawn accomplishment attachment:', resolvedPath, unlinkErr.message);
+                }
+            }
+        }
+
+        return res.json({ message: 'Accomplishment withdrawn successfully' });
+    } catch (error) {
+        console.error('Error withdrawing accomplishment:', error);
+        return res.status(500).json({ error: 'Failed to withdraw accomplishment' });
+    }
+});
+
+app.get('/api/accomplishments/:id/attachment', async (req, res) => {
+    try {
+        const authHeader = req.headers['authorization'];
+        const rawBearer = authHeader && authHeader.split(' ')[1];
+        const bearerToken = rawBearer && rawBearer !== 'null' && rawBearer !== 'undefined' ? rawBearer : null;
+
+        let bearerActor = null;
+        let cookieAdminActor = null;
+        let cookieUserActor = null;
+
+        if (bearerToken) {
+            try {
+                bearerActor = jwt.verify(bearerToken, JWT_SECRET);
+            } catch {
+                return res.status(401).json({ error: 'Unauthorized: Invalid authentication token' });
+            }
+        } else {
+            const rawAdminCookie = req.cookies?.adminToken;
+            if (rawAdminCookie && rawAdminCookie !== 'null' && rawAdminCookie !== 'undefined') {
+                try {
+                    const decodedAdmin = jwt.verify(rawAdminCookie, JWT_SECRET);
+                    if (decodedAdmin?.role === 'admin') {
+                        cookieAdminActor = decodedAdmin;
+                    }
+                } catch {
+                    // Ignore invalid admin cookie; fall through to user cookie check
+                }
+            }
+            const rawUserCookie = req.cookies?.token;
+            if (rawUserCookie && rawUserCookie !== 'null' && rawUserCookie !== 'undefined') {
+                try {
+                    const decodedUser = jwt.verify(rawUserCookie, JWT_SECRET);
+                    if (decodedUser && decodedUser.role !== 'admin') {
+                        cookieUserActor = decodedUser;
+                    }
+                } catch {
+                    // Ignore invalid user cookie
+                }
+            }
+
+            if (!cookieAdminActor && !cookieUserActor) {
+                return res.status(401).json({ error: 'Unauthorized: Authentication token required' });
+            }
+        }
+
+        const accomplishment = await prisma.accomplishment.findUnique({
+            where: { id: req.params.id }
+        });
+
+        if (!accomplishment || !accomplishment.attachmentPath) {
+            return res.status(404).json({ error: 'Attachment not found' });
+        }
+
+        const isAuthorized = bearerActor
+            ? (bearerActor.role === 'admin' || bearerActor.id === accomplishment.userId)
+            : (Boolean(cookieAdminActor) || (cookieUserActor && cookieUserActor.id === accomplishment.userId));
+
+        if (!isAuthorized) {
+            return res.status(403).json({ error: 'Forbidden: You do not have permission to access this attachment' });
+        }
+
+        const userDir = path.resolve(uploadsBaseDir, 'accomplishments', accomplishment.userId);
+        const normalizedRel = String(accomplishment.attachmentPath).replace(/^[/\\]+/, '');
+        const resolvedPath = path.resolve(
+            normalizedRel.startsWith('uploads') ? path.dirname(uploadsBaseDir) : uploadsBaseDir,
+            normalizedRel
+        );
+
+        if (!resolvedPath.startsWith(userDir + path.sep)) {
+            return res.status(403).json({ error: 'Forbidden: Invalid attachment path' });
+        }
+
+        if (!fs.existsSync(resolvedPath)) {
+            return res.status(404).json({ error: 'Attachment file missing on server' });
+        }
+
+        const safeFilename = String(accomplishment.attachmentOriginalName || path.basename(resolvedPath))
+            .replace(/["\\\r\n/]/g, '_');
+
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Content-Type', accomplishment.attachmentMimeType || 'application/octet-stream');
+        res.setHeader('Content-Disposition', `inline; filename="${safeFilename}"`);
+        return res.sendFile(resolvedPath);
+    } catch (error) {
+        console.error('Error streaming accomplishment attachment:', error);
+        return res.status(500).json({ error: 'Failed to retrieve attachment' });
     }
 });
 
@@ -2338,6 +2937,14 @@ const tableToModel = {
     profilestatus: 'profileStatus',
     profileStatuses: 'profileStatus',
     profileStatus: 'profileStatus',
+    accomplishmentstatuses: 'accomplishmentStatus',
+    accomplishmentstatus: 'accomplishmentStatus',
+    accomplishmentStatuses: 'accomplishmentStatus',
+    accomplishmentStatus: 'accomplishmentStatus',
+    accomplishmentcategories: 'accomplishmentCategory',
+    accomplishmentcategory: 'accomplishmentCategory',
+    accomplishmentCategories: 'accomplishmentCategory',
+    accomplishmentCategory: 'accomplishmentCategory',
     userconnections: 'userConnection',
     userconnection: 'userConnection',
     userConnections: 'userConnection',
@@ -2557,6 +3164,7 @@ function resolveQueryIncludes(modelName, query, { isDetail = false } = {}) {
     const rawInclude = query._include ?? query._embed ?? query._expand;
     if (rawInclude !== undefined) {
         const includes = {};
+        const allowedRelations = relationIncludes[modelName];
         const aliases = INCLUDE_FIELD_ALIASES[modelName];
         const includeFields = typeof rawInclude === 'string'
             ? rawInclude.split(',')
@@ -2566,8 +3174,8 @@ function resolveQueryIncludes(modelName, query, { isDetail = false } = {}) {
             if (aliases) {
                 f = aliases[f] || aliases[f.toLowerCase()] || f;
             }
-            if (f && f !== 'none') {
-                includes[f] = relationIncludes[modelName]?.[f] ?? true;
+            if (f && f !== 'none' && allowedRelations && Object.prototype.hasOwnProperty.call(allowedRelations, f)) {
+                includes[f] = allowedRelations[f];
             }
         }
         return Object.keys(includes).length > 0 ? includes : undefined;
@@ -2610,7 +3218,9 @@ const LOOKUP_CACHE_MODELS = new Set([
     'eventCategory',
     'bulletinCategory',
     'profileStatus',
-    'achievement'
+    'achievement',
+    'accomplishmentStatus',
+    'accomplishmentCategory'
 ]);
 
 function isHeavyFeedModel(modelName) {
@@ -3067,11 +3677,74 @@ app.get('/api/donations/summary', async (req, res) => {
     }
 });
 
+const FORBIDDEN_GENERIC_FILTER_RELATIONS = new Set(['accomplishments', 'auth', 'notifications']);
+
+function containsForbiddenRelationKey(value) {
+    if (!value || typeof value !== 'object') return false;
+    if (Array.isArray(value)) {
+        return value.some(item => containsForbiddenRelationKey(item));
+    }
+    for (const [k, v] of Object.entries(value)) {
+        if (FORBIDDEN_GENERIC_FILTER_RELATIONS.has(k.toLowerCase())) {
+            return true;
+        }
+        if (containsForbiddenRelationKey(v)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function hasForbiddenGenericQueryParam(query) {
+    if (!query || typeof query !== 'object') return false;
+    for (const rawKey of Object.keys(query)) {
+        if (rawKey === '_sort') {
+            const sortVal = query._sort;
+            if (sortVal && typeof sortVal === 'object' && !Array.isArray(sortVal)) {
+                if (containsForbiddenRelationKey(sortVal)) return true;
+                continue;
+            }
+            const fields = typeof sortVal === 'string' ? sortVal.split(',') : (Array.isArray(sortVal) ? sortVal : [sortVal]);
+            for (const f of fields) {
+                const clean = String(f).trim().replace(/^-/, '');
+                if (clean.split('.').some(seg => FORBIDDEN_GENERIC_FILTER_RELATIONS.has(seg.toLowerCase()))) {
+                    return true;
+                }
+            }
+            continue;
+        }
+        if (rawKey.startsWith('_')) {
+            if (rawKey.includes('[') || rawKey.includes('.')) {
+                const bracketSegments = rawKey.split(/[\[\].:]+/).filter(Boolean);
+                if (bracketSegments.some(seg => FORBIDDEN_GENERIC_FILTER_RELATIONS.has(seg.toLowerCase()))) {
+                    return true;
+                }
+            }
+            const val = query[rawKey];
+            if (val && typeof val === 'object' && rawKey !== '_include' && rawKey !== '_embed' && rawKey !== '_expand') {
+                if (containsForbiddenRelationKey(val)) {
+                    return true;
+                }
+            }
+            continue;
+        }
+        const cleanKey = rawKey.split(':')[0];
+        if (cleanKey.split('.').some(seg => FORBIDDEN_GENERIC_FILTER_RELATIONS.has(seg.toLowerCase()))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Generic GET all
 app.get('/api/:table', async (req, res, next) => {
     const { table } = req.params;
     const modelName = tableToModel[table] || tableToModel[table?.toLowerCase()];
     if (!modelName) return next();
+
+    if (hasForbiddenGenericQueryParam(req.query)) {
+        return res.status(403).json({ error: 'Forbidden: Filtering or sorting on private relations is not allowed' });
+    }
 
     // Check feed cache for heavy feed catalog requests (/api/bulletins, /api/events)
     if (getCachedResponse(req, res, modelName)) {
@@ -3084,6 +3757,9 @@ app.get('/api/:table', async (req, res, next) => {
 
         const where = parseWhere(req.query, modelName);
         const orderBy = parseSort(req.query._sort);
+        if (containsForbiddenRelationKey(where) || containsForbiddenRelationKey(orderBy)) {
+            return res.status(403).json({ error: 'Forbidden: Filtering or sorting on private relations is not allowed' });
+        }
         const includes = resolveQueryIncludes(modelName, req.query, { isDetail: false });
 
         const page = req.query._page ? parseInt(req.query._page, 10) : undefined;
