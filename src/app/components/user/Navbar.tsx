@@ -6,6 +6,7 @@ export function Navbar() {
     { label: 'Events', href: '/events' },
     { label: 'Bulletin', href: '/bulletin' },
     { label: 'About', href: '/about' },
+    { label: 'User Manual', href: '/uploads/USER_MANUAL.pdf' }
   ];
 
   return (
@@ -18,7 +19,9 @@ export function Navbar() {
               <Link
                 key={link.label}
                 to={link.href}
-                target={link.href.startsWith('http') ? '_blank' : '_self'}
+                target={link.href.startsWith('http') || link.href.startsWith('/uploads/') ? '_blank' : '_self'}
+                rel={link.href.startsWith('http') || link.href.startsWith('/uploads/') ? 'noopener noreferrer' : undefined}
+                reloadDocument={link.href.startsWith('/uploads/')}
                 className="text-gray-700 hover:text-brand-primary transition-colors font-medium"
               >
                 {link.label}

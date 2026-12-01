@@ -9,6 +9,7 @@ export function Footer() {
       { label: 'Events', href: '/events' },
       { label: 'Bulletin', href: '/bulletin' },
       { label: 'About', href: '/about' },
+      { label: 'User Manual', href: '/uploads/USER_MANUAL.pdf' },
     ],
   };
 
@@ -57,6 +58,9 @@ export function Footer() {
                   <li key={link.label}>
                     <Link
                       to={link.href}
+                      target={link.href.startsWith('http') || link.href.startsWith('/uploads/') ? '_blank' : '_self'}
+                      rel={link.href.startsWith('http') || link.href.startsWith('/uploads/') ? 'noopener noreferrer' : undefined}
+                      reloadDocument={link.href.startsWith('/uploads/')}
                       className="text-sm text-gray-700 hover:text-brand-primary transition-colors"
                     >
                       {link.label}
