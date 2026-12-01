@@ -194,11 +194,34 @@ export interface BulletinData {
     author?: User;
 }
 
+export interface ConsentedAccomplishmentSummary {
+    id: string;
+    title: string;
+    publicationConsent: PublicationConsent;
+    submittedAt?: string;
+    isBoardExam?: boolean;
+    examName?: string | null;
+    examYear?: number | null;
+    boardRank?: number | null;
+    category?: AccomplishmentCategoryData | null;
+    status?: AccomplishmentStatusData | null;
+    user?: {
+        id?: string;
+        profile?: {
+            userName?: string;
+            batch?: number | null;
+            degree?: DegreeData | null;
+        } | null;
+    } | null;
+}
+
 export interface HallOfFameData {
     id: string;
     contentStatusId: string;
     degreeId?: string | null;
+    adminId?: string | null;
     adminNotes?: string | null;
+    accomplishmentId?: string | null;
     createdAt: string;
     reviewDate?: string | null;
     title: string;
@@ -208,6 +231,8 @@ export interface HallOfFameData {
     contentStatus?: ContentStatusData;
     status?: ContentStatusData;
     degree?: DegreeData | null;
+    admin?: { id: string; username: string } | null;
+    accomplishment?: ConsentedAccomplishmentSummary | null;
 }
 
 

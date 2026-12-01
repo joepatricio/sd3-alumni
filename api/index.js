@@ -2426,6 +2426,88 @@ app.patch('/api/admin/accomplishments/:id/status', authenticateAdminToken, handl
 app.post('/api/admin/accomplishments/:id/status', authenticateAdminToken, handleAdminUpdateAccomplishmentStatus);
 app.put('/api/admin/accomplishments/:id/status', authenticateAdminToken, handleAdminUpdateAccomplishmentStatus);
 
+// =============================================================================
+// Milestone 4 Admin Hall of Fame API Stubs (Top-Down UI-First Phase)
+// TODO(Milestone 4): Replace stubs with full Prisma queries, SQLite FTS5 BM25
+// content search (`HallOfFameFts` + `sanitizeFts5Query`), publication-consent
+// validation on `accomplishmentId`, and idempotent `awardHallOfFameAchievement`
+// (`achievementCategory: 10002`, `achievementTier: 1`, title `"Hall of Fame"`).
+// =============================================================================
+
+// Stub: Admin GET Consented Accomplishments for Hall of Fame picker
+app.get('/api/admin/accomplishments/consented', authenticateAdminToken, (req, res) => {
+    // TODO(Milestone 4): Query Accomplishments where publicationConsent IN ('full_name', 'general_terms')
+    // with optional search filtering and lightweight user/category summary hydration.
+    res.set('X-API-Stub', 'true');
+    res.set('Cache-Control', 'private, no-store');
+    return res.status(200).json({
+        items: 0,
+        data: [],
+        stub: true
+    });
+});
+
+// Stub: Admin GET Hall of Fame entries (with FTS5 BM25 searchContent)
+app.get('/api/admin/hall-of-fame', authenticateAdminToken, (req, res) => {
+    // TODO(Milestone 4): Support _page, _per_page, _sort, _where (status, degree / 'SEA only',
+    // createdAt range, title contains), plus FTS5 bm25(HallOfFameFts) ranking for `searchContent`,
+    // hydrating status, degree, admin: { id, username }, and linked consented accomplishment summary.
+    res.set('X-API-Stub', 'true');
+    res.set('Cache-Control', 'private, no-store');
+    return res.status(200).json({
+        first: 1,
+        prev: null,
+        next: null,
+        last: 0,
+        pages: 0,
+        items: 0,
+        data: [],
+        stub: true
+    });
+});
+
+// Stub: Admin POST Hall of Fame entry
+app.post('/api/admin/hall-of-fame', authenticateAdminToken, contentLimiter, (req, res) => {
+    // TODO(Milestone 4): Validate payload, reject internal_only accomplishmentId with 400,
+    // create HallOfFame row, award Hall of Fame achievement atomically if Approved, and invalidate feedCache.
+    res.set('X-API-Stub', 'true');
+    res.set('Cache-Control', 'private, no-store');
+    return res.status(501).json({
+        error: 'Not implemented: POST /api/admin/hall-of-fame is a Milestone 4 API stub.',
+        stub: true
+    });
+});
+
+// Stub: Admin PATCH / PUT Hall of Fame entry
+const handleAdminUpdateHallOfFameStub = (req, res) => {
+    // TODO(Milestone 4): Update HallOfFame fields, re-validate consented accomplishmentId if changed,
+    // trigger awardHallOfFameAchievement if Approved, and invalidate feedCache.
+    res.set('X-API-Stub', 'true');
+    res.set('Cache-Control', 'private, no-store');
+    return res.status(501).json({
+        error: 'Not implemented: PATCH /api/admin/hall-of-fame/:id is a Milestone 4 API stub.',
+        stub: true
+    });
+};
+app.patch('/api/admin/hall-of-fame/:id', authenticateAdminToken, handleAdminUpdateHallOfFameStub);
+app.put('/api/admin/hall-of-fame/:id', authenticateAdminToken, handleAdminUpdateHallOfFameStub);
+
+// Stub: Admin Update Hall of Fame status
+const handleAdminUpdateHallOfFameStatusStub = (req, res) => {
+    // TODO(Milestone 4): Update contentStatusId, adminId, reviewDate, adminNotes,
+    // trigger awardHallOfFameAchievement when transitioning to Approved with linked accomplishmentId,
+    // and invalidate feedCache.
+    res.set('X-API-Stub', 'true');
+    res.set('Cache-Control', 'private, no-store');
+    return res.status(501).json({
+        error: 'Not implemented: /api/admin/hall-of-fame/:id/status is a Milestone 4 API stub.',
+        stub: true
+    });
+};
+app.patch('/api/admin/hall-of-fame/:id/status', authenticateAdminToken, handleAdminUpdateHallOfFameStatusStub);
+app.post('/api/admin/hall-of-fame/:id/status', authenticateAdminToken, handleAdminUpdateHallOfFameStatusStub);
+app.put('/api/admin/hall-of-fame/:id/status', authenticateAdminToken, handleAdminUpdateHallOfFameStatusStub);
+
 const ADMIN_DASHBOARD_CACHE_TTL_MS = 20 * 1000;
 let adminDashboardStatsCache = null;
 let adminDashboardStatsInFlight = null;

@@ -38,7 +38,8 @@ const Accomplishments = lazy(() => import('@pages/user/Accomplishments').then(m 
             '/admin/events': () => import('@pages/admin/AdminEvents').then(m => ({ default: m.AdminEvents })),
                 '/admin/bulletins': () => import('@pages/admin/AdminBulletins').then(m => ({ default: m.AdminBulletins })),
                     '/admin/donations': () => import('@pages/admin/AdminDonations').then(m => ({ default: m.AdminDonations })),
-                        '/admin/accomplishments': () => import('@pages/admin/AdminAccomplishments').then(m => ({ default: m.AdminAccomplishments }))
+                        '/admin/accomplishments': () => import('@pages/admin/AdminAccomplishments').then(m => ({ default: m.AdminAccomplishments })),
+                            '/admin/hall-of-fame': () => import('@pages/admin/AdminHallOfFame').then(m => ({ default: m.AdminHallOfFame }))
 };
 
 export const prefetchAdminRoutes = () => {
@@ -54,6 +55,7 @@ const AdminEvents = lazy(adminLoaders['/admin/events']);
 const AdminBulletins = lazy(adminLoaders['/admin/bulletins']);
 const AdminDonations = lazy(adminLoaders['/admin/donations']);
 const AdminAccomplishments = lazy(adminLoaders['/admin/accomplishments']);
+const AdminHallOfFame = lazy(adminLoaders['/admin/hall-of-fame']);
 const AdminPreviewWrapper = lazy(() => import('@pages/admin/AdminPreviewWrapper').then(m => ({ default: m.AdminPreviewWrapper })));
 const AdminLogin = lazy(() => import('@pages/admin/AdminLogin').then(m => ({ default: m.AdminLogin })));
 
@@ -113,6 +115,7 @@ export default function AppRoutes() {
                 <Route path="bulletins" element={withSuspense(AdminBulletins)} />
                 <Route path="donations" element={withSuspense(AdminDonations)} />
                 <Route path="accomplishments" element={withSuspense(AdminAccomplishments)} />
+                <Route path="hall-of-fame" element={withSuspense(AdminHallOfFame)} />
                 <Route path="preview/:type/:id" element={withSuspense(AdminPreviewWrapper)} />
             </Route>
             <Route path="/admin/login" element={withSuspense(AdminLogin)} />

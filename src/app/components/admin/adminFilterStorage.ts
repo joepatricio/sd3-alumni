@@ -2,9 +2,12 @@ export const ADMIN_FILTER_STORAGE_KEYS = {
     users: 'admin_users_filters',
     bulletins: 'admin_bulletins_filters',
     events: 'admin_events_filters',
+    hallOfFame: 'admin_hall_of_fame_filters',
     donations: 'admin_donations_filters',
     accomplishments: 'admin_accomplishments_filters',
 } as const;
+
+export type AdminContentType = 'Event' | 'Bulletin' | 'HallOfFame';
 
 export type AdminFilterStorageKey =
     (typeof ADMIN_FILTER_STORAGE_KEYS)[keyof typeof ADMIN_FILTER_STORAGE_KEYS];
@@ -415,6 +418,7 @@ export function sanitizeAdminContentFilters(
     options?: {
         allowedStatuses?: readonly string[];
         allowedCategories?: readonly string[];
+        allowedSortKeys?: readonly ContentSortKey[];
     }
 ): AdminContentFilterState {
     const defaults: AdminContentFilterState = {
@@ -441,6 +445,10 @@ export function sanitizeAdminContentFilters(
         ? new Set(['All', ...options.allowedCategories])
         : undefined;
 
+    const allowedSortKeysSet = options?.allowedSortKeys
+        ? new Set<ContentSortKey>(options.allowedSortKeys)
+        : VALID_CONTENT_SORT_KEYS;
+
     return {
         activeTab,
         searchName: readString(raw.searchName, defaults.searchName),
@@ -450,23 +458,24 @@ export function sanitizeAdminContentFilters(
         datePreset,
         searchCategories: readStringArray(raw.searchCategories, ['All'], allowedCategoriesSet),
         accountScope: readStringArray(raw.accountScope, ['All'], VALID_ACCOUNT_SCOPES),
-        sortConfig: readSortConfig(raw.sortConfig, VALID_CONTENT_SORT_KEYS, defaults.sortConfig),
+        sortConfig: readSortConfig(raw.sortConfig, allowedSortKeysSet, defaults.sortConfig),
         itemsPerPage: readItemsPerPage(raw.itemsPerPage, defaults.itemsPerPage),
         currentPage: readCurrentPage(raw.currentPage, defaults.currentPage),
     };
 }
 
-export function getAdminContentFilterStorageKey(contentType: 'Event' | 'Bulletin'): AdminFilterStorageKey {
-    return contentType === 'Bulletin'
-        ? ADMIN_FILTER_STORAGE_KEYS.bulletins
-        : ADMIN_FILTER_STORAGE_KEYS.events;
+export function getAdminContentFilterStorageKey(contentType: AdminContentType): AdminFilterStorageKey {
+    if (contentType === 'Bulletin') return ADMIN_FILTER_STORAGE_KEYS.bulletins;
+    if (contentType === 'HallOfFame') return ADMIN_FILTER_STORAGE_KEYS.hallOfFame;
+    return ADMIN_FILTER_STORAGE_KEYS.events;
 }
 
 export function readAdminContentFilters(
-    contentType: 'Event' | 'Bulletin',
+    contentType: AdminContentType,
     options?: {
         allowedStatuses?: readonly string[];
         allowedCategories?: readonly string[];
+        allowedSortKeys?: readonly ContentSortKey[];
     },
     storage?: Storage
 ): AdminContentFilterState {
@@ -475,7 +484,7 @@ export function readAdminContentFilters(
 }
 
 export function writeAdminContentFilters(
-    contentType: 'Event' | 'Bulletin',
+    contentType: AdminContentType,
     state: AdminContentFilterState,
     storage?: Storage
 ): void {
