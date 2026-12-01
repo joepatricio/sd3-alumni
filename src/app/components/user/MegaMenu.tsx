@@ -12,6 +12,7 @@ export function MegaMenu({ isOpen, onClose }: MegaMenuProps) {
     { label: 'Alumni Directory', href: '/directory' },
     { label: 'Events', href: '/events' },
     { label: 'Bulletin', href: '/bulletin' },
+    { label: 'Hall of Fame', href: '/hall-of-fame' },
     { label: 'About', href: '/about' },
     { label: 'User Manual', href: '/uploads/USER_MANUAL.pdf' }
   ];

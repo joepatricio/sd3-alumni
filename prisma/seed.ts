@@ -404,6 +404,7 @@ async function main() {
 
   // Clear existing database tables in reverse dependency order
   await prisma.clefLog.deleteMany({});
+  await prisma.hallOfFame.deleteMany({});
   await prisma.accomplishment.deleteMany({});
   await prisma.commentLike.deleteMany({});
   await prisma.bulletinLike.deleteMany({});

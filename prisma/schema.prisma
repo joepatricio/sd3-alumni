@@ -8,10 +8,11 @@ datasource db {
 }
 
 model Degree {
-  id         String    @id @default(uuid())
+  id         String       @id @default(uuid())
   degreeName String
   degreeAbbr String
   profiles   Profile[]
+  hallOfFame HallOfFame[]
 }
 
 model ConnectionStatus {
@@ -27,9 +28,10 @@ model EventStatus {
 }
 
 model ContentStatus {
-  id         String     @id @default(uuid())
+  id         String       @id @default(uuid())
   statusName String
   bulletins  Bulletin[]
+  hallOfFame HallOfFame[]
 }
 
 model UserStatus {
@@ -236,6 +238,7 @@ model Admin {
   events          Event[]
   records         Record[]
   accomplishments Accomplishment[]
+  hallOfFame      HallOfFame[]
 }
 
 model BulletinCategory {
@@ -454,14 +457,40 @@ model Accomplishment {
   attachmentMimeType       String?
   attachmentSize           Int?
 
-  user     User                   @relation(fields: [userId], references: [id])
-  admin    Admin?                 @relation(fields: [adminId], references: [id])
-  status   AccomplishmentStatus   @relation(fields: [accomplishmentStatusId], references: [id])
-  category AccomplishmentCategory @relation(fields: [accomplishmentCategoryId], references: [id])
+  user       User                   @relation(fields: [userId], references: [id])
+  admin      Admin?                 @relation(fields: [adminId], references: [id])
+  status     AccomplishmentStatus   @relation(fields: [accomplishmentStatusId], references: [id])
+  category   AccomplishmentCategory @relation(fields: [accomplishmentCategoryId], references: [id])
+  hallOfFame HallOfFame[]
 
   @@index([userId, submittedAt])
   @@index([accomplishmentStatusId, submittedAt])
   @@index([accomplishmentCategoryId])
   @@index([isBoardExam, boardRank])
   @@index([submissionBatchId])
+}
+
+model HallOfFame {
+  id               String    @id @default(uuid())
+  adminId          String?
+  adminNotes       String?
+  accomplishmentId String?
+  contentStatusId  String
+  degreeId         String?
+  createdAt        DateTime  @default(now())
+  reviewDate       DateTime?
+  title            String
+  readTimeMinutes  Int       @default(3)
+  content          String
+  bannerImage      String?
+
+  admin          Admin?          @relation(fields: [adminId], references: [id])
+  accomplishment Accomplishment? @relation(fields: [accomplishmentId], references: [id])
+  status         ContentStatus   @relation(fields: [contentStatusId], references: [id])
+  degree         Degree?         @relation(fields: [degreeId], references: [id])
+
+  @@index([createdAt])
+  @@index([contentStatusId, createdAt])
+  @@index([degreeId, createdAt])
+  @@index([accomplishmentId])
 }

@@ -12,7 +12,7 @@ import { Textarea } from '@components/ui/textarea';
 import { ArrowUp, ArrowDown, ArrowUpDown, ChevronLeft, ChevronRight, Download, Search, Plus, FileText, Eye, Pencil } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api, unwrapListResponse, type DegreeData, type UserStatusData, type ProfileData, type RecordData, type AdminUserRow } from '@/app/views/api';
-import { formatDate } from '@/app/views/formatters';
+import { formatDate, getDegreeBadgeClass } from '@/app/views/formatters';
 import { Badge } from '@/app/components/ui/badge';
 import {
     ColumnVisibilityDropdown,
@@ -103,18 +103,6 @@ const getUserStatusClass = (status: string) => {
         case 'Banned': return 'bg-red-100 text-red-800 border-red-300';
         case 'Deactivated': return 'bg-gray-100 text-gray-800 border-gray-300';
         default: return 'bg-gray-100 text-gray-800 border-gray-300';
-    }
-};
-
-const getDegreeBadgeClass = (degree: string) => {
-    switch (degree.trim().toUpperCase()) {
-        case 'BSME': return 'bg-[#134f5c] text-white border-[#0c343d]';
-        case 'BSCE': return 'bg-[#1155cc] text-white border-[#0d42a0]';
-        case 'BSIE': return 'bg-[#7e22ce] text-white border-[#6b21a8]';
-        case 'BSEE': return 'bg-[#bf9000] text-white border-[#9e7700]';
-        case 'BSECE': return 'bg-[#4a86e8] text-white border-[#3c78d8]';
-        case 'BSCPE': return 'bg-[#38761d] text-white border-[#274e13]';
-        default: return 'bg-gray-100 text-gray-600 border-gray-200';
     }
 };
 

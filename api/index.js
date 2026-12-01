@@ -3518,7 +3518,7 @@ const LOOKUP_CACHE_MODELS = new Set([
 ]);
 
 function isHeavyFeedModel(modelName) {
-    return modelName === 'bulletin' || modelName === 'event';
+    return modelName === 'bulletin' || modelName === 'event' || modelName === 'hallOfFame';
 }
 
 function getCachePolicy(modelName) {
@@ -3565,6 +3565,8 @@ function invalidateRelatedCaches(modelName) {
         invalidateFeedCache('bulletin');
     } else if (modelName === 'event' || modelName === 'userRsvp') {
         invalidateFeedCache('event');
+    } else if (modelName === 'hallOfFame') {
+        invalidateFeedCache('hallOfFame');
     } else if (LOOKUP_CACHE_MODELS.has(modelName)) {
         invalidateFeedCache(modelName);
     }
@@ -3685,6 +3687,10 @@ function formatOutput(modelName, data) {
                     }
                 });
             }
+        }
+        if (modelName === 'hallOfFame' && item.status) {
+            item.contentStatus = item.status;
+            delete item.status;
         }
         if (modelName === 'event') {
             if (item.status) {
@@ -3971,7 +3977,21 @@ app.get('/api/donations/summary', async (req, res) => {
     }
 });
 
-const FORBIDDEN_GENERIC_FILTER_RELATIONS = new Set(['accomplishments', 'auth', 'notifications']);
+const FORBIDDEN_GENERIC_FILTER_RELATIONS = new Set([
+    'accomplishment',
+    'accomplishments',
+    'accomplishmentid',
+    'admin',
+    'adminid',
+    'adminnotes',
+    'auth',
+    'halloffame',
+    'notifications'
+]);
+
+function normalizeFilterKey(key) {
+    return String(key || '').replace(/_/g, '').trim().toLowerCase();
+}
 
 function containsForbiddenRelationKey(value) {
     if (!value || typeof value !== 'object') return false;
@@ -3979,7 +3999,7 @@ function containsForbiddenRelationKey(value) {
         return value.some(item => containsForbiddenRelationKey(item));
     }
     for (const [k, v] of Object.entries(value)) {
-        if (FORBIDDEN_GENERIC_FILTER_RELATIONS.has(k.toLowerCase())) {
+        if (FORBIDDEN_GENERIC_FILTER_RELATIONS.has(normalizeFilterKey(k))) {
             return true;
         }
         if (containsForbiddenRelationKey(v)) {
@@ -3991,18 +4011,61 @@ function containsForbiddenRelationKey(value) {
 
 function hasForbiddenGenericQueryParam(query) {
     if (!query || typeof query !== 'object') return false;
-    for (const rawKey of Object.keys(query)) {
+    for (const [rawKey, val] of Object.entries(query)) {
+        if (rawKey === '_include' || rawKey === '_embed' || rawKey === '_expand') {
+            const rawList = Array.isArray(val) ? val : [val];
+            for (const entry of rawList) {
+                if (typeof entry === 'string') {
+                    for (const item of entry.split(',')) {
+                        const trimmed = item.trim();
+                        if (!trimmed || trimmed.toLowerCase() === 'none') continue;
+                        if (trimmed.split(/[\[\].:]+/).filter(Boolean).some(seg => FORBIDDEN_GENERIC_FILTER_RELATIONS.has(normalizeFilterKey(seg)))) {
+                            return true;
+                        }
+                    }
+                } else if (entry && typeof entry === 'object') {
+                    if (containsForbiddenRelationKey(entry)) return true;
+                }
+            }
+            continue;
+        }
         if (rawKey === '_sort') {
-            const sortVal = query._sort;
-            if (sortVal && typeof sortVal === 'object' && !Array.isArray(sortVal)) {
-                if (containsForbiddenRelationKey(sortVal)) return true;
+            if (val && typeof val === 'object' && !Array.isArray(val)) {
+                if (containsForbiddenRelationKey(val)) return true;
                 continue;
             }
-            const fields = typeof sortVal === 'string' ? sortVal.split(',') : (Array.isArray(sortVal) ? sortVal : [sortVal]);
+            const fields = typeof val === 'string' ? val.split(',') : (Array.isArray(val) ? val : [val]);
             for (const f of fields) {
+                if (f && typeof f === 'object') {
+                    if (containsForbiddenRelationKey(f)) return true;
+                    continue;
+                }
                 const clean = String(f).trim().replace(/^-/, '');
-                if (clean.split('.').some(seg => FORBIDDEN_GENERIC_FILTER_RELATIONS.has(seg.toLowerCase()))) {
+                if (clean.split(/[\[\].:]+/).filter(Boolean).some(seg => FORBIDDEN_GENERIC_FILTER_RELATIONS.has(normalizeFilterKey(seg)))) {
                     return true;
+                }
+            }
+            continue;
+        }
+        if (rawKey === '_where') {
+            const whereEntries = Array.isArray(val) ? val : [val];
+            for (const entry of whereEntries) {
+                if (typeof entry === 'string') {
+                    const trimmed = entry.trim();
+                    if (trimmed.length > 0) {
+                        try {
+                            const parsed = JSON.parse(trimmed);
+                            if (containsForbiddenRelationKey(parsed)) {
+                                return true;
+                            }
+                        } catch {
+                            // Let parseWhere handle malformed JSON
+                        }
+                    }
+                } else if (entry && typeof entry === 'object') {
+                    if (containsForbiddenRelationKey(entry)) {
+                        return true;
+                    }
                 }
             }
             continue;
@@ -4010,12 +4073,11 @@ function hasForbiddenGenericQueryParam(query) {
         if (rawKey.startsWith('_')) {
             if (rawKey.includes('[') || rawKey.includes('.')) {
                 const bracketSegments = rawKey.split(/[\[\].:]+/).filter(Boolean);
-                if (bracketSegments.some(seg => FORBIDDEN_GENERIC_FILTER_RELATIONS.has(seg.toLowerCase()))) {
+                if (bracketSegments.some(seg => FORBIDDEN_GENERIC_FILTER_RELATIONS.has(normalizeFilterKey(seg)))) {
                     return true;
                 }
             }
-            const val = query[rawKey];
-            if (val && typeof val === 'object' && rawKey !== '_include' && rawKey !== '_embed' && rawKey !== '_expand') {
+            if (val && typeof val === 'object') {
                 if (containsForbiddenRelationKey(val)) {
                     return true;
                 }
@@ -4023,12 +4085,524 @@ function hasForbiddenGenericQueryParam(query) {
             continue;
         }
         const cleanKey = rawKey.split(':')[0];
-        if (cleanKey.split('.').some(seg => FORBIDDEN_GENERIC_FILTER_RELATIONS.has(seg.toLowerCase()))) {
+        if (cleanKey.split(/[\[\].]+/).filter(Boolean).some(seg => FORBIDDEN_GENERIC_FILTER_RELATIONS.has(normalizeFilterKey(seg)))) {
+            return true;
+        }
+        if (val && typeof val === 'object') {
+            if (containsForbiddenRelationKey(val)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// =======================
+// HALL OF FAME (READ-ONLY PUBLIC & ADMIN PREVIEW API)
+// =======================
+const HALL_OF_FAME_FORBIDDEN_KEYS = new Set([
+    'accomplishment',
+    'accomplishments',
+    'accomplishmentid',
+    'admin',
+    'adminid',
+    'auth',
+    'notifications',
+    'notification',
+    'profiles',
+    'profile',
+    'bulletins',
+    'bulletin',
+    'records',
+    'comments',
+    'donations',
+    'user',
+    'users',
+    'email',
+    'phone',
+    'birthday',
+    'bio'
+]);
+
+const HALL_OF_FAME_ALLOWED_RELATION_FIELDS = {
+    status: new Set(['id', 'statusName']),
+    contentStatus: new Set(['id', 'statusName']),
+    degree: new Set(['id', 'degreeName', 'degreeAbbr'])
+};
+
+const HALL_OF_FAME_ALLOWED_WHERE_OPERATORS = new Set([
+    'is', 'isNot', 'equals', 'not', 'in', 'notIn', 'lt', 'lte', 'gt', 'gte',
+    'contains', 'startsWith', 'endsWith', 'mode', 'AND', 'OR', 'NOT'
+]);
+
+const HALL_OF_FAME_SCALAR_FILTER_OPERATORS = new Set([
+    'equals', 'not', 'in', 'notIn', 'lt', 'lte', 'gt', 'gte',
+    'contains', 'startsWith', 'endsWith', 'mode', 'AND', 'OR', 'NOT'
+]);
+
+function hasDisallowedScalarConditionKey(value) {
+    if (!value || typeof value !== 'object') return false;
+    if (Array.isArray(value)) {
+        return value.some(item => hasDisallowedScalarConditionKey(item));
+    }
+    for (const [k, v] of Object.entries(value)) {
+        if (!HALL_OF_FAME_SCALAR_FILTER_OPERATORS.has(k)) {
+            return true;
+        }
+        if (hasDisallowedScalarConditionKey(v)) {
             return true;
         }
     }
     return false;
 }
+
+function hasDisallowedHallOfFameNestedFieldInWhere(node, activeRelationAllowedFields = null) {
+    if (!node || typeof node !== 'object') return false;
+    if (Array.isArray(node)) {
+        return node.some(item => hasDisallowedHallOfFameNestedFieldInWhere(item, activeRelationAllowedFields));
+    }
+    for (const [k, v] of Object.entries(node)) {
+        if (activeRelationAllowedFields === null) {
+            if (k === 'AND' || k === 'OR' || k === 'NOT') {
+                if (hasDisallowedHallOfFameNestedFieldInWhere(v, null)) {
+                    return true;
+                }
+            } else if (Object.prototype.hasOwnProperty.call(HALL_OF_FAME_ALLOWED_RELATION_FIELDS, k)) {
+                if (hasDisallowedHallOfFameNestedFieldInWhere(v, HALL_OF_FAME_ALLOWED_RELATION_FIELDS[k])) {
+                    return true;
+                }
+            }
+            continue;
+        }
+
+        if (activeRelationAllowedFields.has(k)) {
+            if (hasDisallowedScalarConditionKey(v)) {
+                return true;
+            }
+            continue;
+        }
+
+        if (HALL_OF_FAME_ALLOWED_WHERE_OPERATORS.has(k)) {
+            if (hasDisallowedHallOfFameNestedFieldInWhere(v, activeRelationAllowedFields)) {
+                return true;
+            }
+            continue;
+        }
+
+        return true;
+    }
+    return false;
+}
+
+function hasDisallowedHallOfFameNestedFieldInOrderBy(orderBy) {
+    if (!orderBy || typeof orderBy !== 'object') return false;
+    const list = Array.isArray(orderBy) ? orderBy : [orderBy];
+    for (const item of list) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        for (const [k, v] of Object.entries(item)) {
+            if (Object.prototype.hasOwnProperty.call(HALL_OF_FAME_ALLOWED_RELATION_FIELDS, k)) {
+                if (v && typeof v === 'object') {
+                    if (Array.isArray(v)) return true;
+                    const allowedFields = HALL_OF_FAME_ALLOWED_RELATION_FIELDS[k];
+                    for (const [nestedKey, nestedVal] of Object.entries(v)) {
+                        if (!allowedFields.has(nestedKey)) {
+                            return true;
+                        }
+                        if (nestedVal && typeof nestedVal === 'object') {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return false;
+}
+
+function getOptionalAdmin(req) {
+    const rawAuthHeader = typeof req.headers['authorization'] === 'string'
+        ? req.headers['authorization'].trim()
+        : '';
+    let token;
+    if (rawAuthHeader) {
+        if (!/^Bearer(?:\s|$)/i.test(rawAuthHeader)) {
+            return null;
+        }
+        token = rawAuthHeader.slice(6).trim();
+    } else {
+        token = req.cookies?.adminToken;
+    }
+    if (!token || token === 'null' || token === 'undefined') {
+        return null;
+    }
+    try {
+        const decoded = jwt.verify(token, JWT_SECRET);
+        if (decoded && decoded.role === 'admin' && decoded.id) {
+            return decoded;
+        }
+    } catch {
+        // Invalid or non-admin token falls back to guest visibility
+    }
+    return null;
+}
+
+function normalizeHallOfFameKey(key) {
+    return normalizeFilterKey(key);
+}
+
+function isForbiddenHallOfFameKey(key, isAdminPreview) {
+    const normalized = normalizeHallOfFameKey(key);
+    if (!normalized) return false;
+    if (HALL_OF_FAME_FORBIDDEN_KEYS.has(normalized)) return true;
+    if (!isAdminPreview && normalized === 'adminnotes') return true;
+    return false;
+}
+
+function containsForbiddenHallOfFameObjectKey(value, isAdminPreview) {
+    if (!value || typeof value !== 'object') return false;
+    if (Array.isArray(value)) {
+        return value.some(item => containsForbiddenHallOfFameObjectKey(item, isAdminPreview));
+    }
+    for (const [k, v] of Object.entries(value)) {
+        if (isForbiddenHallOfFameKey(k, isAdminPreview)) {
+            return true;
+        }
+        if (containsForbiddenHallOfFameObjectKey(v, isAdminPreview)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function hasForbiddenHallOfFameQueryParam(query, isAdminPreview) {
+    if (!query || typeof query !== 'object') return false;
+    for (const [rawKey, val] of Object.entries(query)) {
+        if (rawKey === '_include' || rawKey === '_embed' || rawKey === '_expand') {
+            const rawList = Array.isArray(val) ? val : [val];
+            for (const entry of rawList) {
+                if (typeof entry === 'string') {
+                    for (const item of entry.split(',')) {
+                        const trimmed = item.trim();
+                        if (!trimmed || trimmed.toLowerCase() === 'none') continue;
+                        if (trimmed.split(/[\[\].:]+/).filter(Boolean).some(seg => isForbiddenHallOfFameKey(seg, isAdminPreview))) {
+                            return true;
+                        }
+                    }
+                } else if (entry && typeof entry === 'object') {
+                    if (containsForbiddenHallOfFameObjectKey(entry, isAdminPreview)) return true;
+                }
+            }
+            continue;
+        }
+        if (rawKey === '_sort') {
+            if (val && typeof val === 'object' && !Array.isArray(val)) {
+                if (containsForbiddenHallOfFameObjectKey(val, isAdminPreview)) return true;
+                continue;
+            }
+            const fields = typeof val === 'string' ? val.split(',') : (Array.isArray(val) ? val : [val]);
+            for (const f of fields) {
+                if (f && typeof f === 'object') {
+                    if (containsForbiddenHallOfFameObjectKey(f, isAdminPreview)) return true;
+                    continue;
+                }
+                const clean = String(f).trim().replace(/^-/, '');
+                if (clean.split(/[\[\].:]+/).filter(Boolean).some(seg => isForbiddenHallOfFameKey(seg, isAdminPreview))) {
+                    return true;
+                }
+            }
+            continue;
+        }
+        if (rawKey === '_where') {
+            const whereEntries = Array.isArray(val) ? val : [val];
+            for (const entry of whereEntries) {
+                if (typeof entry === 'string') {
+                    const trimmed = entry.trim();
+                    if (trimmed.length > 0) {
+                        try {
+                            const parsed = JSON.parse(trimmed);
+                            if (containsForbiddenHallOfFameObjectKey(parsed, isAdminPreview)) {
+                                return true;
+                            }
+                        } catch {
+                            // Let JSON validation return 400
+                        }
+                    }
+                } else if (entry && typeof entry === 'object') {
+                    if (containsForbiddenHallOfFameObjectKey(entry, isAdminPreview)) {
+                        return true;
+                    }
+                }
+            }
+            continue;
+        }
+        if (rawKey.startsWith('_')) {
+            if (rawKey.includes('[') || rawKey.includes('.')) {
+                const segments = rawKey.split(/[\[\].:]+/).filter(Boolean);
+                if (segments.some(seg => isForbiddenHallOfFameKey(seg, isAdminPreview))) {
+                    return true;
+                }
+            }
+            if (val && typeof val === 'object') {
+                if (containsForbiddenHallOfFameObjectKey(val, isAdminPreview)) {
+                    return true;
+                }
+            }
+            continue;
+        }
+        const cleanKey = rawKey.split(':')[0];
+        if (cleanKey.split(/[\[\].]+/).filter(Boolean).some(seg => isForbiddenHallOfFameKey(seg, isAdminPreview))) {
+            return true;
+        }
+        if (val && typeof val === 'object') {
+            if (containsForbiddenHallOfFameObjectKey(val, isAdminPreview)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+function validateWhereQueryParam(whereParam) {
+    if (whereParam === undefined) return null;
+    if (typeof whereParam === 'string') {
+        const trimmedWhere = whereParam.trim();
+        if (trimmedWhere.length > 0) {
+            let parsedWhere;
+            try {
+                parsedWhere = JSON.parse(trimmedWhere);
+            } catch {
+                return 'Invalid _where JSON parameter';
+            }
+            if (!parsedWhere || typeof parsedWhere !== 'object' || Array.isArray(parsedWhere)) {
+                return 'Invalid _where JSON parameter';
+            }
+        }
+        return null;
+    }
+    if (typeof whereParam !== 'object' || whereParam === null || Array.isArray(whereParam)) {
+        return 'Invalid _where parameter';
+    }
+    return null;
+}
+
+function getHallOfFameSelect(isAdminPreview, includeRelations = true) {
+    return {
+        id: true,
+        contentStatusId: true,
+        degreeId: true,
+        createdAt: true,
+        reviewDate: true,
+        title: true,
+        readTimeMinutes: true,
+        content: true,
+        bannerImage: true,
+        ...(isAdminPreview ? { adminNotes: true } : {}),
+        ...(includeRelations ? {
+            status: { select: { id: true, statusName: true } },
+            degree: { select: { id: true, degreeName: true, degreeAbbr: true } }
+        } : {})
+    };
+}
+
+app.get('/api/hallOfFame', async (req, res) => {
+    const adminActor = getOptionalAdmin(req);
+    const previewFlag = req.query.preview === 'true' || req.query.preview === '1';
+    const isAdminPreview = Boolean(adminActor) && previewFlag;
+    const bypassPublicCache = isAdminPreview || req.query.preview !== undefined;
+
+    if (hasForbiddenHallOfFameQueryParam(req.query, isAdminPreview)) {
+        return res.status(403).json({ error: 'Forbidden: Filtering, sorting, or including private relations is not allowed' });
+    }
+
+    const hasPage = req.query._page !== undefined;
+    const hasPerPage = req.query._per_page !== undefined;
+    const hasLimit = req.query._limit !== undefined;
+    const page = hasPage ? parsePositiveIntParam(req.query._page) : undefined;
+    const perPage = hasPerPage
+        ? parsePositiveIntParam(req.query._per_page)
+        : (hasLimit ? parsePositiveIntParam(req.query._limit) : undefined);
+
+    if ((hasPage && Number.isNaN(page)) || (hasPerPage && Number.isNaN(perPage)) || (!hasPerPage && hasLimit && Number.isNaN(perPage))) {
+        return res.status(400).json({ error: 'Invalid pagination parameters: _page, _per_page, and _limit must be positive integers' });
+    }
+    if (hasPerPage && hasLimit && Number.isNaN(parsePositiveIntParam(req.query._limit))) {
+        return res.status(400).json({ error: 'Invalid pagination parameter: _limit must be a positive integer' });
+    }
+
+    const whereValidationError = validateWhereQueryParam(req.query._where);
+    if (whereValidationError) {
+        return res.status(400).json({ error: whereValidationError });
+    }
+
+    if (!bypassPublicCache && getCachedResponse(req, res, 'hallOfFame')) {
+        return;
+    }
+
+    try {
+        const parseQuery = { ...req.query };
+        delete parseQuery.preview;
+        const clientWhere = parseWhere(parseQuery, 'hallOfFame');
+        const orderBy = parseSort(req.query._sort) || [{ createdAt: 'desc' }];
+
+        if (
+            containsForbiddenHallOfFameObjectKey(clientWhere, isAdminPreview) ||
+            containsForbiddenHallOfFameObjectKey(orderBy, isAdminPreview) ||
+            hasDisallowedHallOfFameNestedFieldInWhere(clientWhere) ||
+            hasDisallowedHallOfFameNestedFieldInOrderBy(orderBy)
+        ) {
+            return res.status(403).json({ error: 'Forbidden: Filtering, sorting, or including private relations is not allowed' });
+        }
+
+        const visibilityWhere = isAdminPreview
+            ? { status: { statusName: { not: 'Archived' } } }
+            : { status: { statusName: 'Approved' } };
+
+        const where = Object.keys(clientWhere).length > 0
+            ? { AND: [clientWhere, visibilityWhere] }
+            : visibilityWhere;
+
+        const includeRelations = String(req.query._include ?? '').trim().toLowerCase() !== 'none';
+        const select = getHallOfFameSelect(isAdminPreview, includeRelations);
+
+        const isPaginated = page !== undefined && perPage !== undefined;
+        let payload;
+
+        if (isPaginated) {
+            const skip = (page - 1) * perPage;
+            const take = perPage;
+            const [data, totalItems] = await Promise.all([
+                prisma.hallOfFame.findMany({
+                    where,
+                    orderBy,
+                    skip,
+                    take,
+                    select
+                }),
+                prisma.hallOfFame.count({ where })
+            ]);
+            const totalPages = Math.ceil(totalItems / perPage);
+            payload = {
+                first: 1,
+                prev: page > 1 ? page - 1 : null,
+                next: page < totalPages ? page + 1 : null,
+                last: totalPages,
+                pages: totalPages,
+                items: totalItems,
+                data: formatOutput('hallOfFame', data)
+            };
+        } else if (perPage !== undefined) {
+            const [data, totalItems] = await Promise.all([
+                prisma.hallOfFame.findMany({
+                    where,
+                    orderBy,
+                    take: perPage,
+                    select
+                }),
+                prisma.hallOfFame.count({ where })
+            ]);
+            payload = {
+                items: totalItems,
+                data: formatOutput('hallOfFame', data)
+            };
+        } else {
+            const data = await prisma.hallOfFame.findMany({
+                where,
+                orderBy,
+                select
+            });
+            payload = formatOutput('hallOfFame', data);
+        }
+
+        if (bypassPublicCache) {
+            res.set('Cache-Control', 'private, no-store');
+            return res.json(payload);
+        }
+        return sendAndCacheResponse(req, res, 'hallOfFame', payload);
+    } catch (error) {
+        console.error('GET /api/hallOfFame failed:', error);
+        if (error.name === 'PrismaClientValidationError' || error.code?.startsWith('P20')) {
+            return res.status(400).json({ error: `Invalid query parameters: ${error.message}` });
+        }
+        return res.status(500).json({ error: 'Failed to fetch hallOfFame' });
+    }
+});
+
+app.get('/api/hallOfFame/:id', async (req, res) => {
+    const adminActor = getOptionalAdmin(req);
+    const previewFlag = req.query.preview === 'true' || req.query.preview === '1';
+    const isAdminPreview = Boolean(adminActor) && previewFlag;
+    const bypassPublicCache = isAdminPreview || req.query.preview !== undefined;
+
+    if (hasForbiddenHallOfFameQueryParam(req.query, isAdminPreview)) {
+        return res.status(403).json({ error: 'Forbidden: Filtering, sorting, or including private relations is not allowed' });
+    }
+
+    const whereValidationError = validateWhereQueryParam(req.query._where);
+    if (whereValidationError) {
+        return res.status(400).json({ error: whereValidationError });
+    }
+
+    try {
+        const parseQuery = { ...req.query };
+        delete parseQuery.preview;
+        const clientWhere = parseWhere(parseQuery, 'hallOfFame');
+        const orderBy = parseSort(req.query._sort);
+        if (
+            containsForbiddenHallOfFameObjectKey(clientWhere, isAdminPreview) ||
+            containsForbiddenHallOfFameObjectKey(orderBy, isAdminPreview) ||
+            hasDisallowedHallOfFameNestedFieldInWhere(clientWhere) ||
+            hasDisallowedHallOfFameNestedFieldInOrderBy(orderBy)
+        ) {
+            return res.status(403).json({ error: 'Forbidden: Filtering, sorting, or including private relations is not allowed' });
+        }
+
+        if (!bypassPublicCache && getCachedResponse(req, res, 'hallOfFame')) {
+            return;
+        }
+
+        const visibilityWhere = isAdminPreview
+            ? { status: { statusName: { not: 'Archived' } } }
+            : { status: { statusName: 'Approved' } };
+
+        const includeRelations = String(req.query._include ?? '').trim().toLowerCase() !== 'none';
+        const select = getHallOfFameSelect(isAdminPreview, includeRelations);
+
+        const item = await prisma.hallOfFame.findFirst({
+            where: {
+                AND: [
+                    { id: req.params.id },
+                    visibilityWhere
+                ]
+            },
+            select
+        });
+
+        if (!item) {
+            if (bypassPublicCache) {
+                res.set('Cache-Control', 'private, no-store');
+            }
+            return res.status(404).json({ error: 'Hall of Fame entry not found' });
+        }
+
+        const formatted = formatOutput('hallOfFame', item);
+        if (bypassPublicCache) {
+            res.set('Cache-Control', 'private, no-store');
+            return res.json(formatted);
+        }
+        return sendAndCacheResponse(req, res, 'hallOfFame', formatted);
+    } catch (error) {
+        console.error(`GET /api/hallOfFame/${req.params.id} failed:`, error);
+        return res.status(500).json({ error: 'Failed to fetch hallOfFame item' });
+    }
+});
+
+app.use('/api/hallOfFame', (req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+        res.set('Allow', 'GET, HEAD');
+        return res.status(405).json({ error: 'Method Not Allowed: Hall of Fame is read-only' });
+    }
+    return next();
+});
 
 // Generic GET all
 app.get('/api/:table', async (req, res, next) => {
@@ -4122,6 +4696,10 @@ app.get('/api/:table/:id', async (req, res, next) => {
     const { table, id } = req.params;
     const modelName = tableToModel[table] || tableToModel[table?.toLowerCase()];
     if (!modelName) return next();
+
+    if (hasForbiddenGenericQueryParam(req.query)) {
+        return res.status(403).json({ error: 'Forbidden: Filtering, sorting, or including private relations is not allowed' });
+    }
 
     // Check feed cache for heavy feed requests (/api/bulletins/:id, /api/events/:id)
     if (getCachedResponse(req, res, modelName)) {

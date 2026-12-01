@@ -59,11 +59,16 @@ api.interceptors.request.use(config => {
         const userToken = (typeof localStorage !== 'undefined' ? localStorage.getItem('token') : null) ||
             (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('token') : null);
         const isAdminContext = typeof window !== 'undefined' && window.location.pathname.startsWith('/admin');
+        const isHallOfFameRoute = Boolean(config.url && /^(api\/)?hallOfFame([/?]|$)/.test(config.url));
         const isAdminRoute = config.url?.startsWith('admin/') ||
             config.url?.startsWith('api/admin/') ||
             config.url?.startsWith('auth/admin/') ||
             config.url?.startsWith('api/auth/admin/') ||
-            (isAdminContext && (config.url?.startsWith('accomplishments/') || config.url?.startsWith('api/accomplishments/')));
+            (isAdminContext && (
+                config.url?.startsWith('accomplishments/') ||
+                config.url?.startsWith('api/accomplishments/') ||
+                isHallOfFameRoute
+            ));
         const token = isAdminRoute ? adminToken : userToken;
 
         if (token && token !== 'null' && token !== 'undefined') {
@@ -187,6 +192,22 @@ export interface BulletinData {
     category?: BulletinCategoryData | string;
     profile?: ProfileData;
     author?: User;
+}
+
+export interface HallOfFameData {
+    id: string;
+    contentStatusId: string;
+    degreeId?: string | null;
+    adminNotes?: string | null;
+    createdAt: string;
+    reviewDate?: string | null;
+    title: string;
+    readTimeMinutes: number;
+    content: string;
+    bannerImage?: string | null;
+    contentStatus?: ContentStatusData;
+    status?: ContentStatusData;
+    degree?: DegreeData | null;
 }
 
 

@@ -126,3 +126,26 @@ export const SOCIAL_LINKS = [
     { label: 'Instagram', url: 'https://www.instagram.com/usjr_official/', icon: SiInstagram },
     { label: 'LinkedIn', url: 'https://www.linkedin.com/school/usjrofficial/', icon: FaLinkedin },
 ];
+
+const DEPARTMENT_LOGO_ABBRS = new Set(['BSME', 'BSCE', 'BSIE', 'BSEE', 'BSECE', 'BSCPE']);
+
+export function getDegreeBadgeClass(degree?: string | null): string {
+    switch ((degree || '').trim().toUpperCase()) {
+        case 'SEA': return 'bg-[#d97706] text-white border-[#b45309]';
+        case 'BSME': return 'bg-[#134f5c] text-white border-[#0c343d]';
+        case 'BSCE': return 'bg-[#1155cc] text-white border-[#0d42a0]';
+        case 'BSIE': return 'bg-[#7e22ce] text-white border-[#6b21a8]';
+        case 'BSEE': return 'bg-[#bf9000] text-white border-[#9e7700]';
+        case 'BSECE': return 'bg-[#4a86e8] text-white border-[#3c78d8]';
+        case 'BSCPE': return 'bg-[#38761d] text-white border-[#274e13]';
+        default: return 'bg-gray-100 text-gray-600 border-gray-200';
+    }
+}
+
+export function getDepartmentLogo(degreeAbbr?: string | null): string {
+    const normalized = (degreeAbbr || '').trim().toUpperCase();
+    if (DEPARTMENT_LOGO_ABBRS.has(normalized)) {
+        return `/images/logos/${normalized.toLowerCase()}.png`;
+    }
+    return '/images/logos/sea.png';
+}

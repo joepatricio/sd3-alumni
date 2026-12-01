@@ -4,6 +4,7 @@ import { Button } from '@components/ui/button';
 import { Profile } from '@pages/user/Profile';
 import { EventDetail } from '@pages/user/EventDetail';
 import { BulletinDetail } from '@pages/user/BulletinDetail';
+import { HallOfFameDetail } from '@pages/user/HallOfFameDetail';
 
 export function AdminPreviewWrapper() {
     const { type, id } = useParams<{ type: string; id: string }>();
@@ -27,7 +28,7 @@ export function AdminPreviewWrapper() {
                             </span>
                         </div>
                         <p className="text-xs text-slate-300 mt-0.5">
-                            Rendering live {normalizedType === 'user' || normalizedType === 'profile' ? 'User Profile' : normalizedType === 'event' ? 'Event' : 'Bulletin'} page (ID: {id}) within Admin Layout.
+                            Rendering live {normalizedType === 'user' || normalizedType === 'profile' ? 'User Profile' : normalizedType === 'event' ? 'Event' : normalizedType === 'hall-of-fame' ? 'Hall of Fame' : 'Bulletin'} page (ID: {id}) within Admin Layout.
                         </p>
                     </div>
                 </div>
@@ -52,6 +53,8 @@ export function AdminPreviewWrapper() {
                     <EventDetail />
                 ) : normalizedType === 'bulletin' ? (
                     <BulletinDetail />
+                ) : normalizedType === 'hall-of-fame' ? (
+                    <HallOfFameDetail />
                 ) : (
                     <div className="p-12 text-center text-gray-500">
                         Unknown preview type: {type}

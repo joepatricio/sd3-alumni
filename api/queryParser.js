@@ -41,6 +41,7 @@ export function extractOperator(key) {
 }
 
 function parseSingleValue(field, val) {
+    if (val === null || val === 'null') return null;
     if (val === 'true') return true;
     if (val === 'false') return false;
     if (numericFields.has(field) && !isNaN(val) && String(val).trim() !== '') {
@@ -105,6 +106,8 @@ function mapKeysAndOperators(obj, modelName) {
                 } else if (modelName === 'accomplishment') {
                     if (mappedKey === 'accomplishmentStatus') mappedKey = 'status';
                     else if (mappedKey === 'accomplishmentCategory') mappedKey = 'category';
+                } else if (modelName === 'hallOfFame') {
+                    if (mappedKey === 'contentStatus') mappedKey = 'status';
                 }
             }
 
@@ -125,6 +128,9 @@ function mapKeysAndOperators(obj, modelName) {
                 else if (mappedKey === 'category') nextModelName = 'accomplishmentCategory';
                 else if (mappedKey === 'user') nextModelName = 'user';
                 else if (mappedKey === 'admin') nextModelName = 'admin';
+            } else if (modelName === 'hallOfFame') {
+                if (mappedKey === 'status') nextModelName = 'contentStatus';
+                else if (mappedKey === 'degree') nextModelName = 'degree';
             }
 
             let finalValue = value;
@@ -163,6 +169,8 @@ function mapFlatKey(key, modelName) {
         } else if (currentModel === 'accomplishment') {
             if (mappedPart === 'accomplishmentStatus') mappedPart = 'status';
             else if (mappedPart === 'accomplishmentCategory') mappedPart = 'category';
+        } else if (currentModel === 'hallOfFame') {
+            if (mappedPart === 'contentStatus') mappedPart = 'status';
         }
 
         if (currentModel === 'user') {
@@ -181,12 +189,31 @@ function mapFlatKey(key, modelName) {
             else if (mappedPart === 'category') currentModel = 'accomplishmentCategory';
             else if (mappedPart === 'user') currentModel = 'user';
             else if (mappedPart === 'admin') currentModel = 'admin';
+        } else if (currentModel === 'hallOfFame') {
+            if (mappedPart === 'status') currentModel = 'contentStatus';
+            else if (mappedPart === 'degree') currentModel = 'degree';
         }
 
         return mappedPart;
     });
 
     return mappedParts.join('.') + rawSuffix;
+}
+
+const RANGE_OPERATORS = new Set(['gt', 'gte', 'lt', 'lte']);
+
+function isRangeConditionObject(val) {
+    if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
+    const keys = Object.keys(val);
+    return keys.length > 0 && keys.every(k => RANGE_OPERATORS.has(k));
+}
+
+function assignCondition(target, field, cond) {
+    if (isRangeConditionObject(target[field]) && isRangeConditionObject(cond)) {
+        target[field] = { ...target[field], ...cond };
+    } else {
+        target[field] = cond;
+    }
 }
 
 export function parseWhere(query, modelName) {
@@ -211,9 +238,9 @@ export function parseWhere(query, modelName) {
                     current = current[parts[i]].is;
                 }
                 const lastPart = parts[parts.length - 1];
-                current[lastPart] = buildFieldCondition(lastPart, operator, val);
+                assignCondition(current, lastPart, buildFieldCondition(lastPart, operator, val));
             } else {
-                where[cleanKey] = buildFieldCondition(cleanKey, operator, val);
+                assignCondition(where, cleanKey, buildFieldCondition(cleanKey, operator, val));
             }
         }
 
@@ -252,27 +279,32 @@ export function parseWhere(query, modelName) {
         if (!sortQuery) return undefined;
 
         const fields = typeof sortQuery === 'string' ? sortQuery.split(',') : (Array.isArray(sortQuery) ? sortQuery : [sortQuery]);
-        return fields.map(field => {
+        const parsed = [];
+        for (const field of fields) {
+            if (typeof field !== 'string') continue;
             let direction = 'asc';
-                let key = field.trim();
-                if (key.startsWith('-')) {
-                    direction = 'desc';
-                    key = key.substring(1);
-                }
-                key = snakeToCamel(key);
+            let key = field.trim();
+            if (!key) continue;
+            if (key.startsWith('-')) {
+                direction = 'desc';
+                key = key.substring(1).trim();
+            }
+            if (!key) continue;
+            key = snakeToCamel(key);
 
-                if (key.includes('.')) {
-                    const parts = key.split('.');
-                    let obj = {};
-                    let current = obj;
-                    for (let i = 0; i < parts.length - 1; i++) {
-                        current[parts[i]] = {};
-                        current = current[parts[i]];
-                    }
-                    current[parts[parts.length - 1]] = direction;
-                    return obj;
+            if (key.includes('.')) {
+                const parts = key.split('.');
+                let obj = {};
+                let current = obj;
+                for (let i = 0; i < parts.length - 1; i++) {
+                    current[parts[i]] = {};
+                    current = current[parts[i]];
                 }
-
-                return { [key]: direction };
-            });
+                current[parts[parts.length - 1]] = direction;
+                parsed.push(obj);
+            } else {
+                parsed.push({ [key]: direction });
+            }
+        }
+        return parsed.length > 0 ? parsed : undefined;
     }

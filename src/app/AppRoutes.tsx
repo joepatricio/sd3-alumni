@@ -15,6 +15,8 @@ const Bulletin = lazy(() => import('@pages/user/Bulletin').then(m => ({ default:
 const EventDetail = lazy(() => import('@pages/user/EventDetail').then(m => ({ default: m.EventDetail })));
 const EventGuestList = lazy(() => import('@pages/user/EventGuestList').then(m => ({ default: m.EventGuestList })));
 const BulletinDetail = lazy(() => import('@pages/user/BulletinDetail').then(m => ({ default: m.BulletinDetail })));
+const HallOfFame = lazy(() => import('@pages/user/HallOfFame').then(m => ({ default: m.HallOfFame })));
+const HallOfFameDetail = lazy(() => import('@pages/user/HallOfFameDetail').then(m => ({ default: m.HallOfFameDetail })));
 const About = lazy(() => import('@pages/user/About').then(m => ({ default: m.About })));
 const Login = lazy(() => import('@pages/user/Login').then(m => ({ default: m.Login })));
 const ForgotPassword = lazy(() => import('@pages/user/ForgotPassword').then(m => ({ default: m.ForgotPassword })));
@@ -76,8 +78,10 @@ export default function AppRoutes() {
                 <Route path="/" element={withSuspense(Home)} />
                 <Route path="/about" element={withSuspense(About)} />
                 <Route path="/bulletin" element={withSuspense(Bulletin)} />
+                <Route path="/hall-of-fame" element={withSuspense(HallOfFame)} />
                 <Route path="/events" element={withSuspense(Events)} />
                 <Route path="/bulletin/:id" element={withSuspense(BulletinDetail)} />
+                <Route path="/hall-of-fame/:id" element={withSuspense(HallOfFameDetail)} />
                 <Route path="/events/:id" element={withSuspense(EventDetail)} />
                 <Route path="/events/:id/guests" element={withSuspense(EventGuestList)} />
                 <Route path="/login" element={withSuspense(Login)} />

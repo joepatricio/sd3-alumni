@@ -27,6 +27,8 @@ const {
     formatCurrency,
     getCategoryColor,
     getBankColor,
+    getDegreeBadgeClass,
+    getDepartmentLogo,
 } = await import('../../src/app/views/formatters.ts');
 const { ACCOUNT_SCOPES } = await import('../../src/app/components/admin/AdminContentTable.tsx');
 
@@ -132,4 +134,40 @@ test('ACCOUNT_SCOPES', () => {
         'Banned',
         'Deactivated',
     ]);
+});
+
+test('getDegreeBadgeClass', () => {
+    assert.equal(getDegreeBadgeClass('BSME'), 'bg-[#134f5c] text-white border-[#0c343d]');
+    assert.equal(getDegreeBadgeClass('BSCE'), 'bg-[#1155cc] text-white border-[#0d42a0]');
+    assert.equal(getDegreeBadgeClass('BSIE'), 'bg-[#7e22ce] text-white border-[#6b21a8]');
+    assert.equal(getDegreeBadgeClass('BSEE'), 'bg-[#bf9000] text-white border-[#9e7700]');
+    assert.equal(getDegreeBadgeClass('BSECE'), 'bg-[#4a86e8] text-white border-[#3c78d8]');
+    assert.equal(getDegreeBadgeClass('BSCpE'), 'bg-[#38761d] text-white border-[#274e13]');
+    assert.equal(getDegreeBadgeClass(' bscpe '), 'bg-[#38761d] text-white border-[#274e13]');
+    assert.equal(getDegreeBadgeClass('SEA'), 'bg-[#d97706] text-white border-[#b45309]');
+    assert.equal(getDegreeBadgeClass(' sea '), 'bg-[#d97706] text-white border-[#b45309]');
+
+    const fallback = 'bg-gray-100 text-gray-600 border-gray-200';
+    assert.equal(getDegreeBadgeClass(null), fallback);
+    assert.equal(getDegreeBadgeClass(undefined), fallback);
+    assert.equal(getDegreeBadgeClass(''), fallback);
+    assert.equal(getDegreeBadgeClass('   '), fallback);
+    assert.equal(getDegreeBadgeClass('UNKNOWN'), fallback);
+});
+
+test('getDepartmentLogo', () => {
+    assert.equal(getDepartmentLogo('BSME'), '/images/logos/bsme.png');
+    assert.equal(getDepartmentLogo('bsce'), '/images/logos/bsce.png');
+    assert.equal(getDepartmentLogo(' BSIE '), '/images/logos/bsie.png');
+    assert.equal(getDepartmentLogo('BSEE'), '/images/logos/bsee.png');
+    assert.equal(getDepartmentLogo('BSECE'), '/images/logos/bsece.png');
+    assert.equal(getDepartmentLogo('BSCpE'), '/images/logos/bscpe.png');
+
+    assert.equal(getDepartmentLogo('SEA'), '/images/logos/sea.png');
+    assert.equal(getDepartmentLogo(' sea '), '/images/logos/sea.png');
+    assert.equal(getDepartmentLogo(null), '/images/logos/sea.png');
+    assert.equal(getDepartmentLogo(undefined), '/images/logos/sea.png');
+    assert.equal(getDepartmentLogo(''), '/images/logos/sea.png');
+    assert.equal(getDepartmentLogo('   '), '/images/logos/sea.png');
+    assert.equal(getDepartmentLogo('UNKNOWN'), '/images/logos/sea.png');
 });

@@ -22,6 +22,13 @@ test('parseSort', async (t) => {
             const result = parseSort(undefined);
             assert.equal(result, undefined);
         });
+
+        await t.test('ignores non-string or empty sort entries safely without throwing', () => {
+            assert.equal(parseSort([{ title: 'asc' }]), undefined);
+            assert.equal(parseSort({ title: 'asc' }), undefined);
+            assert.equal(parseSort('-'), undefined);
+            assert.deepEqual(parseSort(['-created_at', { evil: 'asc' }, '']), [{ createdAt: 'desc' }]);
+        });
     });
 
     test('parseWhere', async (t) => {
@@ -201,5 +208,96 @@ test('parseSort', async (t) => {
                     }
                 ]
             });
+        });
+
+        await t.test('handles hallOfFame relation aliases for flat keys and _where (including snake_case)', () => {
+            assert.deepEqual(
+                parseWhere({ 'contentStatus.statusName': 'Approved', 'degree.degree_abbr': 'BSCpE' }, 'hallOfFame'),
+                {
+                    status: { is: { statusName: 'Approved' } },
+                    degree: { is: { degreeAbbr: 'BSCpE' } }
+                }
+            );
+
+            assert.deepEqual(
+                parseWhere({
+                    _where: JSON.stringify({
+                        contentStatus: { statusName: 'Approved' },
+                        degree: { degreeAbbr: 'BSCE' }
+                    })
+                }, 'hallOfFame'),
+                {
+                    status: { statusName: 'Approved' },
+                    degree: { degreeAbbr: 'BSCE' }
+                }
+            );
+
+            assert.deepEqual(
+                parseWhere({
+                    _where: JSON.stringify({
+                        content_status: { status_name: 'Flagged' }
+                    })
+                }, 'hallOfFame'),
+                {
+                    status: { statusName: 'Flagged' }
+                }
+            );
+        });
+
+        await t.test('handles null coercion for SEA only degreeId without altering string pattern searches', () => {
+            assert.deepEqual(
+                parseWhere({ _where: JSON.stringify({ degreeId: null }) }, 'hallOfFame'),
+                { degreeId: null }
+            );
+            assert.deepEqual(
+                parseWhere({ degreeId: 'null' }, 'hallOfFame'),
+                { degreeId: null }
+            );
+            assert.deepEqual(
+                parseWhere({ 'degreeId:ne': 'null' }, 'hallOfFame'),
+                { degreeId: { not: null } }
+            );
+            assert.deepEqual(
+                parseWhere({ 'title:contains': 'null' }, 'hallOfFame'),
+                { title: { contains: 'null' } }
+            );
+        });
+
+        await t.test('handles createdAt gte/lte range merging and title contains in _where and flat queries', () => {
+            assert.deepEqual(
+                parseWhere({
+                    _where: JSON.stringify({
+                        createdAt: { gte: '2026-01-01T00:00:00.000Z', lte: '2026-12-31T23:59:59.999Z' },
+                        title: { contains: 'Board' }
+                    })
+                }, 'hallOfFame'),
+                {
+                    createdAt: { gte: '2026-01-01T00:00:00.000Z', lte: '2026-12-31T23:59:59.999Z' },
+                    title: { contains: 'Board' }
+                }
+            );
+
+            assert.deepEqual(
+                parseWhere({
+                    'createdAt:gte': '2026-01-01T00:00:00.000Z',
+                    'createdAt:lte': '2026-12-31T23:59:59.999Z',
+                    'title:contains': 'Board'
+                }, 'hallOfFame'),
+                {
+                    createdAt: { gte: '2026-01-01T00:00:00.000Z', lte: '2026-12-31T23:59:59.999Z' },
+                    title: { contains: 'Board' }
+                }
+            );
+        });
+
+        await t.test('preserves null for numeric readTimeMinutes instead of coercing to 0', () => {
+            assert.deepEqual(
+                parseWhere({ readTimeMinutes: null }, 'hallOfFame'),
+                { readTimeMinutes: null }
+            );
+            assert.deepEqual(
+                parseWhere({ readTimeMinutes: 'null' }, 'hallOfFame'),
+                { readTimeMinutes: null }
+            );
         });
     });

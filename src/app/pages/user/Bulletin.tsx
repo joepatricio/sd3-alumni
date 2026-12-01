@@ -2,8 +2,6 @@ import { useState, useEffect, lazy, Suspense } from 'react';
 import { Link } from 'react-router-dom';
 import {
     Plus,
-    List,
-    LayoutGrid,
     FileText,
     Calendar,
     Loader2
@@ -11,6 +9,18 @@ import {
 import { Button } from '@components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@components/ui/select';
 import { LazyImage } from '@components/user/LazyImage';
+import { FeedSidebarFilters } from '@components/user/FeedSidebarFilters';
+import {
+    FEED_FILTER_STORAGE_KEYS,
+    DEFAULT_BULLETIN_FILTERS,
+    sanitizeBulletinFilters,
+    readFeedFilters,
+    writeFeedFilters,
+    clearFeedFilters,
+    buildBulletinWhereClause,
+    hasActiveBulletinFilters,
+    type FeedViewMode,
+} from '@components/user/feedFilterHelpers';
 import { api, unwrapListResponse, type BulletinData, type ProfileData } from '@/app/views/api';
 import { useAuth } from '@/app/views/auth';
 import { formatDate, getCategoryColor } from '@/app/views/formatters';
@@ -18,38 +28,22 @@ import { formatDate, getCategoryColor } from '@/app/views/formatters';
 const loadCreateBulletinModal = () => import('@components/user/CreateBulletinModal').then(m => ({ default: m.CreateBulletinModal }));
 const CreateBulletinModal = lazy(loadCreateBulletinModal);
 
-type ViewMode = 'headline' | 'article';
 const ARTICLE_ITEMS_PER_PAGE = 5;
 const HEADLINE_ITEMS_PER_PAGE = 10;
-const BULLETIN_FILTERS_KEY = 'bulletin_filters';
-
-interface BulletinFilterState {
-    viewMode?: ViewMode;
-    officialOnly?: boolean;
-    dateFrom?: string;
-    dateTo?: string;
-    selectedCategory?: string;
-}
-
-const getStoredBulletinFilters = (): BulletinFilterState => {
-    try {
-        if (typeof window !== 'undefined') {
-            const saved = sessionStorage.getItem(BULLETIN_FILTERS_KEY);
-            if (saved) return JSON.parse(saved);
-        }
-    } catch (e) {
-        console.error('Failed to parse bulletin filters from sessionStorage', e);
-    }
-    return {};
-};
 
 export function Bulletin() {
-    const storedFilters = getStoredBulletinFilters();
-    const [viewMode, setViewMode] = useState<ViewMode>(() => storedFilters.viewMode || 'article');
-    const [officialOnly, setOfficialOnly] = useState<boolean>(() => storedFilters.officialOnly ?? false);
-    const [dateFrom, setDateFrom] = useState<string>(() => storedFilters.dateFrom || '');
-    const [dateTo, setDateTo] = useState<string>(() => storedFilters.dateTo || '');
-    const [visibleCount, setVisibleCount] = useState(() => (storedFilters.viewMode === 'headline' ? HEADLINE_ITEMS_PER_PAGE : ARTICLE_ITEMS_PER_PAGE));
+    const [storedFilters] = useState(() =>
+        readFeedFilters(FEED_FILTER_STORAGE_KEYS.bulletin, sanitizeBulletinFilters)
+    );
+    const [viewMode, setViewMode] = useState<FeedViewMode>(storedFilters.viewMode);
+    const [searchTitle, setSearchTitle] = useState<string>(storedFilters.searchTitle);
+    const [debouncedSearchTitle, setDebouncedSearchTitle] = useState<string>(storedFilters.searchTitle);
+    const [officialOnly, setOfficialOnly] = useState<boolean>(storedFilters.officialOnly);
+    const [dateFrom, setDateFrom] = useState<string>(storedFilters.dateFrom);
+    const [dateTo, setDateTo] = useState<string>(storedFilters.dateTo);
+    const [visibleCount, setVisibleCount] = useState(() =>
+        storedFilters.viewMode === 'headline' ? HEADLINE_ITEMS_PER_PAGE : ARTICLE_ITEMS_PER_PAGE
+    );
 
     const { session } = useAuth();
     const [bulletins, setBulletins] = useState<BulletinData[]>([]);
@@ -58,36 +52,46 @@ export function Bulletin() {
     const [currentUserStatus, setCurrentUserStatus] = useState<string>('');
     const [loading, setLoading] = useState(true);
 
-    const [selectedCategory, setSelectedCategory] = useState<string>(() => storedFilters.selectedCategory || 'All');
+    const [selectedCategory, setSelectedCategory] = useState<string>(storedFilters.selectedCategory);
     const [categories, setCategories] = useState<{ id: string; bulletinCategoryName: string }[]>([]);
     const [isCreateOpen, setIsCreateOpen] = useState(false);
     const [isCreateLoading, setIsCreateLoading] = useState(false);
 
+    const ITEMS_PER_PAGE = viewMode === 'article' ? ARTICLE_ITEMS_PER_PAGE : HEADLINE_ITEMS_PER_PAGE;
+
     useEffect(() => {
-        try {
-            sessionStorage.setItem(BULLETIN_FILTERS_KEY, JSON.stringify({
+        if (searchTitle === debouncedSearchTitle) return;
+        const timer = window.setTimeout(() => {
+            setDebouncedSearchTitle(searchTitle);
+            setVisibleCount(ITEMS_PER_PAGE);
+        }, 220);
+        return () => window.clearTimeout(timer);
+    }, [searchTitle, debouncedSearchTitle, ITEMS_PER_PAGE]);
+
+    useEffect(() => {
+        writeFeedFilters(
+            FEED_FILTER_STORAGE_KEYS.bulletin,
+            {
                 viewMode,
+                searchTitle,
+                selectedCategory,
                 officialOnly,
                 dateFrom,
                 dateTo,
-                selectedCategory
-            }));
-        } catch (e) {
-            console.error('Failed to save bulletin filters to sessionStorage', e);
-        }
-    }, [viewMode, officialOnly, dateFrom, dateTo, selectedCategory]);
+            },
+            DEFAULT_BULLETIN_FILTERS
+        );
+    }, [viewMode, searchTitle, selectedCategory, officialOnly, dateFrom, dateTo]);
 
     const clearFilters = () => {
+        setSearchTitle('');
+        setDebouncedSearchTitle('');
         setSelectedCategory('All');
         setOfficialOnly(false);
         setDateFrom('');
         setDateTo('');
         setVisibleCount(ITEMS_PER_PAGE);
-        try {
-            sessionStorage.removeItem(BULLETIN_FILTERS_KEY);
-        } catch (e) {
-            console.error('Failed to clear bulletin filters from sessionStorage', e);
-        }
+        clearFeedFilters(FEED_FILTER_STORAGE_KEYS.bulletin);
     };
 
     const handleCreateBulletinClick = async () => {
@@ -115,44 +119,39 @@ export function Bulletin() {
     }, []);
 
     useEffect(() => {
+        setCurrentUserStatus('');
         if (!session?.userId) {
-            setCurrentUserStatus('');
             return;
         }
-        api.get(`/users/${session.userId}`)
+        let cancelled = false;
+        api.get(`/users/${session.userId}`, { params: { _include: 'userStatus' } })
             .then(res => {
+                if (cancelled) return;
                 setCurrentUserStatus(res.data?.userStatus?.statusName || '');
             })
-            .catch(err => console.error("Failed to fetch user status:", err));
+            .catch(err => {
+                if (!cancelled) {
+                    setCurrentUserStatus('');
+                    console.error("Failed to fetch user status:", err);
+                }
+            });
+        return () => {
+            cancelled = true;
+        };
     }, [session?.userId]);
 
     useEffect(() => {
+        let cancelled = false;
         const fetchData = async () => {
             setLoading(true);
             try {
-                const whereClause: Record<string, unknown> = {
-                    status: { statusName: 'Approved' }
-                };
-
-                if (officialOnly) {
-                    whereClause.author = { userStatus: { statusName: 'Official' } };
-                } else {
-                    whereClause.author = { userStatus: { statusName: { not: 'Banned' } } };
-                }
-
-                if (selectedCategory && selectedCategory !== 'All') {
-                    whereClause.category = { bulletinCategoryName: selectedCategory };
-                }
-
-                if (dateFrom || dateTo) {
-                    whereClause.bulletinDate = {} as Record<string, string>;
-                    if (dateFrom) (whereClause.bulletinDate as Record<string, string>).gte = new Date(dateFrom).toISOString();
-                    if (dateTo) {
-                        const toDate = new Date(dateTo);
-                        toDate.setHours(23, 59, 59, 999);
-                        (whereClause.bulletinDate as Record<string, string>).lte = toDate.toISOString();
-                    }
-                }
+                const whereClause = buildBulletinWhereClause({
+                    searchTitle: debouncedSearchTitle,
+                    selectedCategory,
+                    officialOnly,
+                    dateFrom,
+                    dateTo,
+                });
 
                 const bRes = await api.get('/bulletins', {
                     params: {
@@ -162,6 +161,8 @@ export function Bulletin() {
                         _include: 'status,author,category'
                     }
                 });
+
+                if (cancelled) return;
 
                 const { items: bData, total } = unwrapListResponse<BulletinData>(bRes);
                 setBulletins(bData);
@@ -174,15 +175,28 @@ export function Bulletin() {
                 });
                 setProfilesMap(pMap);
             } catch (err) {
-                console.error("Failed to fetch bulletins:", err);
+                if (!cancelled) {
+                    console.error("Failed to fetch bulletins:", err);
+                }
             } finally {
-                setLoading(false);
+                if (!cancelled) {
+                    setLoading(false);
+                }
             }
         };
         fetchData();
-    }, [visibleCount, officialOnly, dateFrom, dateTo, selectedCategory]);
+        return () => {
+            cancelled = true;
+        };
+    }, [visibleCount, officialOnly, dateFrom, dateTo, selectedCategory, debouncedSearchTitle]);
 
-    const ITEMS_PER_PAGE = viewMode === 'article' ? ARTICLE_ITEMS_PER_PAGE : HEADLINE_ITEMS_PER_PAGE;
+    const hasActiveFilters = hasActiveBulletinFilters({
+        searchTitle,
+        selectedCategory,
+        officialOnly,
+        dateFrom,
+        dateTo,
+    });
 
     const paginatedItems = bulletins;
 
@@ -226,124 +240,74 @@ export function Bulletin() {
 
             <div className="max-w-6xl mx-auto px-4 md:px-8 py-8">
                 <div className="grid grid-cols-1 lg:grid-cols-4 gap-8">
-                    {/* Add a string search here */}
-
                     {/* Sidebar - Filters */}
-                    <div className="lg:col-span-1">
-                        <div className="bg-white rounded-lg shadow-md p-6 sticky top-24">
-                            {/* View Mode */}
-                            <div className="mb-6">
-                                <h3 className="font-bold mb-3 text-sm uppercase tracking-wide text-gray-700">
-                                    View
-                                </h3>
-                                <div className="space-y-2">
-                                    <button
-                                        onClick={() => { setViewMode('article'); setVisibleCount(ARTICLE_ITEMS_PER_PAGE); }}
-                                        className={`w-full flex items-center gap-3 px-4 py-2 rounded-lg transition-colors ${viewMode === 'article'
-                                            ? 'bg-brand-primary text-white'
-                                            : 'bg-gray-50 text-gray-700 hover:bg-gray-100'
-                                            }`}
-                                    >
-                                        <LayoutGrid className="w-4 h-4" />
-                                        <span className="text-sm font-medium">Article view</span>
-                                    </button>
-                                    <button
-                                        onClick={() => { setViewMode('headline'); setVisibleCount(HEADLINE_ITEMS_PER_PAGE); }}
-                                        className={`w-full flex items-center gap-3 px-4 py-2 rounded-lg transition-colors ${viewMode === 'headline'
-                                            ? 'bg-brand-primary text-white'
-                                            : 'bg-gray-50 text-gray-700 hover:bg-gray-100'
-                                            }`}
-                                    >
-                                        <List className="w-4 h-4" />
-                                        <span className="text-sm font-medium">Headline view</span>
-                                    </button>
-                                </div>
-                            </div>
-
-                            {/* Category Filter */}
-                            <div className="mb-6 pb-6 border-b border-gray-200">
-                                <h3 className="font-bold mb-3 text-sm uppercase tracking-wide text-gray-700">
-                                    Category
-                                </h3>
-                                <Select value={selectedCategory} onValueChange={(val) => { setSelectedCategory(val); setVisibleCount(ITEMS_PER_PAGE); }}>
-                                    <SelectTrigger className="w-full bg-white text-sm">
-                                        <SelectValue placeholder="All Categories" />
-                                    </SelectTrigger>
-                                    <SelectContent>
-                                        <SelectItem value="All">All Categories</SelectItem>
-                                        {categories.map((cat) => (
-                                            <SelectItem key={cat.id || cat.bulletinCategoryName} value={cat.bulletinCategoryName}>
-                                                {cat.bulletinCategoryName}
-                                            </SelectItem>
-                                        ))}
-                                    </SelectContent>
-                                </Select>
-                            </div>
-
-                            {/* Scope Filter */}
-                            <div className="mb-6 pb-6 border-b border-gray-200">
-                                <h3 className="font-bold mb-3 text-sm uppercase tracking-wide text-gray-700">
-                                    Scope
-                                </h3>
-                                <label className="flex items-center gap-2 cursor-pointer">
-                                    <input
-                                        type="checkbox"
-                                        checked={officialOnly}
-                                        onChange={(e) => { setOfficialOnly(e.target.checked); setVisibleCount(ITEMS_PER_PAGE); }}
-                                        className="w-4 h-4 text-brand-primary border-gray-300 rounded focus:ring-brand-primary"
-                                    />
-                                    <span className="text-sm text-gray-700">
-                                        Official posts only
-                                    </span>
-                                </label>
-                            </div>
-
-                            {/* Date Filter */}
-                            <div>
-                                <h3 className="font-bold mb-3 text-sm uppercase tracking-wide text-gray-700">
-                                    Filter
-                                </h3>
-                                <div className="space-y-3">
-                                    <div>
-                                        <label className="block text-xs text-gray-600 mb-1">
-                                            From
-                                        </label>
-                                        <input
-                                            type="date"
-                                            value={dateFrom}
-                                            onChange={(e) => { setDateFrom(e.target.value); setVisibleCount(ITEMS_PER_PAGE); }}
-                                            className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-primary"
-                                        />
-                                    </div>
-                                    <div>
-                                        <label className="block text-xs text-gray-600 mb-1">
-                                            To
-                                        </label>
-                                        <input
-                                            type="date"
-                                            value={dateTo}
-                                            onChange={(e) => { setDateTo(e.target.value); setVisibleCount(ITEMS_PER_PAGE); }}
-                                            className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-primary"
-                                        />
-                                    </div>
-                                </div>
-                            </div>
-
-                            {/* Clear Filters */}
-                            {(selectedCategory !== 'All' || officialOnly || dateFrom || dateTo) && (
-                                <div className="mt-6 pt-6 border-t border-gray-200">
-                                    <Button
-                                        variant="outline"
-                                        size="sm"
-                                        onClick={clearFilters}
-                                        className="w-full text-brand-primary border-brand-primary/30 hover:bg-brand-primary/10 hover:text-brand-primary text-xs font-medium"
-                                    >
-                                        Clear all filters
-                                    </Button>
-                                </div>
-                            )}
+                    <FeedSidebarFilters
+                        searchTitle={searchTitle}
+                        onSearchTitleChange={(val) => {
+                            setSearchTitle(val);
+                        }}
+                        onSearchSubmit={() => {
+                            if (searchTitle !== debouncedSearchTitle) {
+                                setDebouncedSearchTitle(searchTitle);
+                                setVisibleCount(ITEMS_PER_PAGE);
+                            }
+                        }}
+                        viewMode={viewMode}
+                        onViewModeChange={(mode) => {
+                            setViewMode(mode);
+                            setVisibleCount(mode === 'headline' ? HEADLINE_ITEMS_PER_PAGE : ARTICLE_ITEMS_PER_PAGE);
+                        }}
+                        dateFrom={dateFrom}
+                        dateTo={dateTo}
+                        onDateFromChange={(val) => {
+                            setDateFrom(val);
+                            setVisibleCount(ITEMS_PER_PAGE);
+                        }}
+                        onDateToChange={(val) => {
+                            setDateTo(val);
+                            setVisibleCount(ITEMS_PER_PAGE);
+                        }}
+                        hasActiveFilters={hasActiveFilters}
+                        onClearFilters={clearFilters}
+                    >
+                        {/* Category Filter */}
+                        <div className="mb-6 pb-6 border-b border-gray-200">
+                            <h3 className="font-bold mb-3 text-sm uppercase tracking-wide text-gray-700">
+                                Category
+                            </h3>
+                            <Select value={selectedCategory} onValueChange={(val) => { setSelectedCategory(val); setVisibleCount(ITEMS_PER_PAGE); }}>
+                                <SelectTrigger className="w-full bg-white text-sm">
+                                    <SelectValue placeholder="All Categories" />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    <SelectItem value="All">All Categories</SelectItem>
+                                    {categories.map((cat) => (
+                                        <SelectItem key={cat.id || cat.bulletinCategoryName} value={cat.bulletinCategoryName}>
+                                            {cat.bulletinCategoryName}
+                                        </SelectItem>
+                                    ))}
+                                </SelectContent>
+                            </Select>
                         </div>
-                    </div>
+
+                        {/* Scope Filter */}
+                        <div className="mb-6 pb-6 border-b border-gray-200">
+                            <h3 className="font-bold mb-3 text-sm uppercase tracking-wide text-gray-700">
+                                Scope
+                            </h3>
+                            <label className="flex items-center gap-2 cursor-pointer">
+                                <input
+                                    type="checkbox"
+                                    checked={officialOnly}
+                                    onChange={(e) => { setOfficialOnly(e.target.checked); setVisibleCount(ITEMS_PER_PAGE); }}
+                                    className="w-4 h-4 text-brand-primary border-gray-300 rounded focus:ring-brand-primary"
+                                />
+                                <span className="text-sm text-gray-700">
+                                    Official posts only
+                                </span>
+                            </label>
+                        </div>
+                    </FeedSidebarFilters>
 
                     {/* Main Content */}
                     <div className="lg:col-span-3">
@@ -487,7 +451,7 @@ export function Bulletin() {
                                 <p className="text-gray-600 mb-4">
                                     Try adjusting your filters to see more results.
                                 </p>
-                                {(selectedCategory !== 'All' || officialOnly || dateFrom || dateTo) && (
+                                {hasActiveFilters && (
                                     <Button
                                         variant="outline"
                                         size="sm"
