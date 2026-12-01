@@ -18,7 +18,6 @@
 
 Before executing any request, perform a **Domain Assessment**:
 1. Identify all applicable domains involved in the task:
-    - Client sourcing, alumni research, directory tracking →  `.agents/clients.md`
     - Python operations/scripts → `.agents/python.md`
     - General REST API usage, conventions, verification protocol → `.agents/api.md`
     - REST API table CRUD operations, query filters, and relations → `.agents/api-tables.md`
