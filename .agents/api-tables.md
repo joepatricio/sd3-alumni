@@ -31,13 +31,14 @@ In addition to `_where` JSON filters, any non-`_` query parameter is parsed as a
 - **Suffix operators**: `:in`, `:nin` / `:notIn` / `:not_in` (comma-separated values), `:gte`, `:gt`, `:lte`, `:lt`, `:ne` / `:not`, `:eq` / `:equals`, `:contains`, `:startsWith` / `:starts_with`, `:endsWith` / `:ends_with`.
 - **Nested dot paths**: Flat keys support dot notation (e.g., `status.statusName:in=Approved,Flagged`, `profile.batch:gte=2020`), wrapped into Prisma `{ is: { ... } }` filters.
 - **`_where` shorthand keys**: `or` → `OR`, `and` → `AND`, `eq` → `equals`, `ne` → `not`, `nin` → `notIn`.
-- **Field & relation normalization**: `snake_case` keys convert to `camelCase`; model aliases map `user.userId` → `id`, `bulletin.profileId` → `authorId`, `comment.profileId` → `userId`, `contentStatus`/`eventStatus`/`donationStatus` → `status`, `bulletinCategory`/`eventCategory` → `category`, and `userRsvps` → `rsvps`.
+- **Field & relation normalization**: `snake_case` keys convert to `camelCase`; model aliases map `user.userId` → `id`, `bulletin.profileId` → `authorId`, `comment.profileId` → `userId`, `contentStatus`/`eventStatus`/`donationStatus` → `status`, `bulletinCategory`/`eventCategory` → `category`, `userRsvps` → `rsvps`, and `hallOfFame` `contentStatus` → `status` / `degree` → `degree`. Flat query parameters also coerce literal `null` (e.g., `degreeId=null` for SEA-wide entries) and merge paired range operators (e.g., `createdAt:gte` + `createdAt:lte`).
 
 ## Output Normalization, Write Endpoints & Excluded Models
 - **PK normalization**: `profile`, `userAuth`, and `userStatistic` use `userId` as their DB primary key; `formatOutput` copies `userId` to `id`.
 - **Write endpoints**: `POST /api/:table` and `PATCH /api/:table/:id` strip unknown fields (`filterModelFields`) and hydrate detail `defaultIncludes`; `PUT /api/:table/:id` returns scalar columns only (no `include`).
 - **Sanitization**: `passwordHash` is recursively stripped from all generic table responses.
-- **Models not on `/api/:table`**: `Admin`, `NotificationType`, and `HeroGallery` are omitted from `tableToModel` (e.g., use `GET /api/hero/images` for hero gallery images).
+- **Models not on `/api/:table`**: `Admin`, `NotificationType`, `HeroGallery`, `Accomplishment`, `AccomplishmentStatus`, `AccomplishmentCategory`, `HallOfFame`, and `ClefLog` are omitted from `tableToModel` (use `GET /api/hero/images`, `GET /api/hallOfFame` / `GET /api/hallOfFame/:id`, and `/api/accomplishments` / `/api/admin/accomplishments` instead).
+- **Forbidden generic relation/field traversal (`FORBIDDEN_GENERIC_FILTER_RELATIONS`)**: Generic `/api/:table` and `/api/:table/:id` endpoints return `403 Forbidden` whenever `_where`, `_sort`, `_include`/`_embed`/`_expand`, or flat query keys reference `accomplishment`, `accomplishments`, `accomplishmentId`, `admin`, `adminId`, `adminNotes`, `auth`, `hallOfFame`, or `notifications` (normalized case- and underscore-insensitively) to prevent unauthenticated blind-oracle traversal.
 
 ## Model Relation Hydration Rules 
 
@@ -49,8 +50,8 @@ Generic endpoints resolve `_include` (or `_embed` / `_expand`) via `resolveQuery
 | Model / Endpoint | Omitted `_include` (List `GET /api/:table`) | Omitted `_include` (Detail `GET /api/:table/:id`) | Explicit `_include` Support & Hydrated Structure |
 |---|---|---|---|
 | `/api/users` | `profile` (with `degree`), `userStatus`, `profileStatus` *(omits `records`)* | `profile` (with `degree`), `userStatus`, `profileStatus`, `records` (ordered `dateCreated` desc, with `userStatus` and `admin: { id, username }`) | `profile` (with `degree`), `userStatus`, `profileStatus`, `records`, `achievements` (with `achievement`; aliases: `user_achievement`, `userachievement`, `userachievements`) |
-| `/api/bulletins` | `status` (mapped to `contentStatus`), `category` (mapped to `bulletinCategory`), `author` (`userStatus` + sanitized `profile`; also aliased to top-level `profile`) *(omits `comments`, `likes`, `admin`)* | Same as list (`status`, `category`, `author`) | `comments` (sanitized `user` + `likesList`), `likes`, `admin` (`{ id, username }`), `status` (`contentStatus`), `category` (`categories`, `bulletinCategory`), `author` |
-| `/api/events` | `location`, `status` (mapped to `eventStatus`), `category` (mapped to `eventCategory`), `author` (`userStatus` + sanitized `profile`) *(omits `rsvps`, `admin`)* | Same as list + `rsvps` (mapped to `userRsvps`, each with `user` including `profile` + `degree`, `userStatus`, `profileStatus`) | `rsvps` (aliases: `userRsvps`, `userRsvp`; mapped to `userRsvps`), `location`, `status` (`eventStatus`), `category` (`eventCategory`), `author`, `admin` (`{ id, username }`) |
+| `/api/bulletins` | `status` (mapped to `contentStatus`), `category` (mapped to `bulletinCategory`), `author` (`userStatus` + sanitized `profile`; also aliased to top-level `profile`) *(omits `comments`, `likes`, `admin`)* | Same as list (`status`, `category`, `author`) | `comments` (sanitized `user` + `likesList`), `likes`, `status` (`contentStatus`), `category` (`categories`, `bulletinCategory`), `author` *(`_include=admin` is rejected with `403`)* |
+| `/api/events` | `location`, `status` (mapped to `eventStatus`), `category` (mapped to `eventCategory`), `author` (`userStatus` + sanitized `profile`) *(omits `rsvps`, `admin`)* | Same as list + `rsvps` (mapped to `userRsvps`, each with `user` including `profile` + `degree`, `userStatus`, `profileStatus`) | `rsvps` (aliases: `userRsvps`, `userRsvp`; mapped to `userRsvps`), `location`, `status` (`eventStatus`), `category` (`eventCategory`), `author` *(`_include=admin` is rejected with `403`)* |
 | `/api/userConnections` | `status` only | `status` only | `status`, `user`, `friend` (`user`/`friend` use sanitized `userSummaryInclude`: `profile` omitting `email`/`phone`/`birthday`/`bio` with `degree`) |
 | `/api/comments` | Sanitized `user` (`profile` omitting `email`/`phone`/`birthday`/`bio`; also aliased to `profile`/`profileId`) + `likesList` *(omits `bulletin`)* | Same as list (`user`, `likesList`) | `user`, `bulletin`, `likesList` |
 | `/api/userRsvps` | *(none — scalars only)* | `user` (with `profile` + `degree`, `userStatus`, `profileStatus`) | `user` (alias: `users`), `event` (alias: `events`) |
@@ -58,6 +59,12 @@ Generic endpoints resolve `_include` (or `_embed` / `_expand`) via `resolveQuery
 | `/api/userAchievements` | `achievement` | `achievement` | `achievement` |
 | `/api/donations` | `status` (mapped to `donationStatus`), `user` (`profile.userName` only) | Same as list | `status`, `user` |
 | `/api/userAuths` | `user` (`profile` with `degree`, `userStatus`, `profileStatus`) | Same as list | `user` |
+
+### Read-Only Hall of Fame Endpoints (`/api/hallOfFame`)
+- **Methods**: Strictly read-only `GET /api/hallOfFame` and `GET /api/hallOfFame/:id`. `POST`, `PATCH`, `PUT`, and `DELETE` return `405 Method Not Allowed` with `Allow: GET, HEAD` regardless of authentication.
+- **Visibility & Preview**: Guests and regular users see only `Approved` entries. Verified Admins (via `Authorization: Bearer <adminToken>` or `adminToken` cookie; any `Authorization` header takes precedence and never falls back to cookies) passing `?preview=true` or `?preview=1` see all non-`Archived` entries plus `adminNotes` with `Cache-Control: private, no-store`.
+- **Hydration & Filtering**: Default response hydrates `contentStatus` (mapped from `status`) and `degree` (`null` for SEA-wide entries); `_include=none` returns scalars only. Never exposes `accomplishment`, `accomplishmentId`, `admin`, `adminId`, or (outside Admin preview) `adminNotes`. Supports `degree.degreeAbbr` / `degreeId`, `degreeId=null` (SEA only), `createdAt` `gte`/`lte` ranges, `title` `contains`, `_sort`, and `_page`/`_per_page` or `_limit` pagination.
+- **Error Contracts**: `400` for invalid pagination, malformed/duplicate `_where`, or unknown top-level filter/sort fields; `403` for forbidden private relation/field probes; `404` for missing, `Archived`, or unauthorized non-`Approved` IDs.
 ---
 
 ## Filter by condition (Numeric Comparison)
