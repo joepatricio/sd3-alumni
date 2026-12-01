@@ -2275,6 +2275,157 @@ const handleAdminUpdateBulletin = async (req, res) => {
 app.patch('/api/admin/bulletins/:id', authenticateAdminToken, handleAdminUpdateBulletin);
 app.put('/api/admin/bulletins/:id', authenticateAdminToken, handleAdminUpdateBulletin);
 
+const adminAccomplishmentInclude = {
+    status: true,
+    category: true,
+    admin: { select: { id: true, username: true } },
+    user: {
+        select: {
+            id: true,
+            userStatus: true,
+            profile: {
+                include: { degree: true }
+            }
+        }
+    }
+};
+
+// Admin GET Accomplishments
+app.get('/api/admin/accomplishments', authenticateAdminToken, async (req, res) => {
+    try {
+        const hasPage = req.query._page !== undefined;
+        const hasPerPage = req.query._per_page !== undefined;
+        const hasLimit = req.query._limit !== undefined;
+        const page = hasPage ? parsePositiveIntParam(req.query._page) : undefined;
+        const perPage = hasPerPage
+            ? parsePositiveIntParam(req.query._per_page)
+            : (hasLimit ? parsePositiveIntParam(req.query._limit) : undefined);
+
+        if ((hasPage && Number.isNaN(page)) || (hasPerPage && Number.isNaN(perPage)) || (!hasPerPage && hasLimit && Number.isNaN(perPage))) {
+            return res.status(400).json({ error: 'Invalid pagination parameters: _page and _per_page must be positive integers' });
+        }
+
+        const where = parseWhere(req.query, 'accomplishment');
+        const orderBy = parseSort(req.query._sort) || [{ submittedAt: 'desc' }];
+        const isPaginated = page !== undefined && perPage !== undefined;
+
+        if (isPaginated) {
+            const skip = (page - 1) * perPage;
+            const [items, totalItems] = await Promise.all([
+                prisma.accomplishment.findMany({
+                    where,
+                    orderBy,
+                    skip,
+                    take: perPage,
+                    include: adminAccomplishmentInclude
+                }),
+                prisma.accomplishment.count({ where })
+            ]);
+            const totalPages = Math.ceil(totalItems / perPage);
+            return res.json({
+                first: 1,
+                prev: page > 1 ? page - 1 : null,
+                next: page < totalPages ? page + 1 : null,
+                last: totalPages,
+                pages: totalPages,
+                items: totalItems,
+                data: formatOutput('accomplishment', items)
+            });
+        }
+
+        const items = await prisma.accomplishment.findMany({
+            where,
+            orderBy,
+            ...(perPage !== undefined && { take: perPage }),
+            include: adminAccomplishmentInclude
+        });
+        return res.json(formatOutput('accomplishment', items));
+    } catch (error) {
+        console.error('Failed to fetch admin accomplishments:', error);
+        if (
+            error.name === 'PrismaClientValidationError' ||
+            error.code?.startsWith('P20') ||
+            (error.name === 'PrismaClientUnknownRequestError' && /skip|take|AssertionError|out of range|overflow/i.test(error.message || ''))
+        ) {
+            return res.status(400).json({ error: `Invalid query parameters: ${error.message}` });
+        }
+        return res.status(500).json({ error: 'Failed to fetch admin accomplishments' });
+    }
+});
+
+// Admin Update Accomplishment Status
+const handleAdminUpdateAccomplishmentStatus = async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { status, statusName, accomplishmentStatusId, adminNotes } = req.body || {};
+        const statusInput = accomplishmentStatusId || status || statusName;
+
+        if (!statusInput || !String(statusInput).trim()) {
+            return res.status(400).json({ error: 'Target accomplishment status is required' });
+        }
+
+        const targetStatus = await prisma.accomplishmentStatus.findFirst({
+            where: {
+                OR: [
+                    { id: String(statusInput).trim() },
+                    { statusName: String(statusInput).trim() }
+                ]
+            }
+        });
+
+        if (!targetStatus) {
+            return res.status(400).json({ error: 'Invalid accomplishment status specified' });
+        }
+
+        const effectiveAdminId = getAdminId(req);
+
+        const updatedAccomplishment = await prisma.$transaction(async (tx) => {
+            const existing = await tx.accomplishment.findUnique({
+                where: { id },
+                include: { status: true }
+            });
+            if (!existing) return null;
+
+            const updateData = {
+                accomplishmentStatusId: targetStatus.id,
+                adminId: effectiveAdminId,
+                reviewDate: new Date()
+            };
+            if (adminNotes !== undefined) {
+                updateData.adminNotes = adminNotes ? String(adminNotes).trim() : null;
+            }
+
+            const updated = await tx.accomplishment.update({
+                where: { id },
+                data: updateData,
+                include: adminAccomplishmentInclude
+            });
+
+            await createNotification(
+                tx,
+                existing.userId,
+                `Your accomplishment "${existing.title}" status changed to ${targetStatus.statusName}.`,
+                '/accomplishments'
+            );
+
+            return updated;
+        });
+
+        if (!updatedAccomplishment) {
+            return res.status(404).json({ error: 'Accomplishment not found' });
+        }
+
+        adminDashboardStatsCache = null;
+        return res.json(formatOutput('accomplishment', updatedAccomplishment));
+    } catch (error) {
+        console.error('Failed to update accomplishment status:', error);
+        return res.status(500).json({ error: 'Failed to update accomplishment status' });
+    }
+};
+app.patch('/api/admin/accomplishments/:id/status', authenticateAdminToken, handleAdminUpdateAccomplishmentStatus);
+app.post('/api/admin/accomplishments/:id/status', authenticateAdminToken, handleAdminUpdateAccomplishmentStatus);
+app.put('/api/admin/accomplishments/:id/status', authenticateAdminToken, handleAdminUpdateAccomplishmentStatus);
+
 const ADMIN_DASHBOARD_CACHE_TTL_MS = 20 * 1000;
 let adminDashboardStatsCache = null;
 let adminDashboardStatsInFlight = null;
@@ -2293,11 +2444,13 @@ async function computeAdminDashboardStats() {
         approvedBulletinsCount,
         pendingEventsCount,
         approvedEventsCount,
+        reviewAccomplishmentsCount,
         completedDonations,
         recentUsers,
         recentBulletins,
         recentEvents,
         recentDonations,
+        recentAccomplishments,
         allProfiles
     ] = await Promise.all([
         prisma.user.count({ where: { userStatus: { statusName: 'Pending' } } }),
@@ -2321,6 +2474,7 @@ async function computeAdminDashboardStats() {
                 author: { userStatus: { statusName: { not: 'Banned' } } }
             }
         }),
+        prisma.accomplishment.count({ where: { status: { statusName: 'Review' } } }),
         prisma.donation.findMany({ where: { status: { statusName: 'Completed' } } }),
         prisma.user.findMany({
             take: RECENT_ACTIVITY_LENGTH,
@@ -2341,6 +2495,11 @@ async function computeAdminDashboardStats() {
             take: RECENT_ACTIVITY_LENGTH,
             orderBy: { donationDate: 'desc' },
             include: { status: true, user: { include: { profile: true } } }
+        }),
+        prisma.accomplishment.findMany({
+            take: RECENT_ACTIVITY_LENGTH,
+            orderBy: { submittedAt: 'desc' },
+            include: { user: { include: { profile: true } }, status: true }
         }),
         prisma.user.findMany({
             where: {
@@ -2481,6 +2640,18 @@ async function computeAdminDashboardStats() {
         });
     });
 
+    (recentAccomplishments || []).forEach(a => {
+        const dateObj = new Date(a.submittedAt);
+        activities.push({
+            id: `accomplishment-${a.id}`,
+            action: `Submitted accomplishment "${a.title}"`,
+            user: a.user?.profile?.userName || 'Alumni Member',
+            time: dateObj.toLocaleDateString(),
+            timestamp: dateObj.getTime(),
+            type: 'accomplishment'
+        });
+    });
+
     activities.sort((a, b) => b.timestamp - a.timestamp);
 
     return {
@@ -2508,6 +2679,7 @@ async function computeAdminDashboardStats() {
         approvedBulletins: approvedBulletinsCount,
         pendingEvents: pendingEventsCount,
         approvedEvents: approvedEventsCount,
+        reviewAccomplishments: reviewAccomplishmentsCount,
         donationsTotal,
         activeDonorsCount: activeDonorsSet.size,
         recentActivity: activities.slice(0, RECENT_ACTIVITY_LENGTH)
@@ -2599,7 +2771,77 @@ async function attachCurrentRecords(users) {
     });
 }
 
-// Admin GET Users (slim projection + single current record + grantedDate sorting)
+async function attachVerifiedAccomplishments(users) {
+    const userIdChunks = chunkIds(users.map(u => u.id));
+    const accByUser = new Map();
+    for (const chunk of userIdChunks) {
+        const verifiedRows = await prisma.accomplishment.findMany({
+            where: {
+                userId: { in: chunk },
+                status: { statusName: 'Verified' }
+            },
+            select: {
+                id: true,
+                userId: true,
+                title: true,
+                isBoardExam: true,
+                examName: true,
+                examYear: true,
+                boardRank: true,
+                boardRating: true
+            },
+            orderBy: [
+                { boardRank: 'asc' },
+                { examYear: 'desc' },
+                { submittedAt: 'desc' }
+            ]
+        });
+        for (const row of verifiedRows) {
+            if (!accByUser.has(row.userId)) {
+                accByUser.set(row.userId, []);
+            }
+            accByUser.get(row.userId).push(row);
+        }
+    }
+    return users.map(u => ({
+        ...u,
+        accomplishments: accByUser.get(u.id) || []
+    }));
+}
+
+function enforceVerifiedAccomplishmentsFilter(node) {
+    if (Array.isArray(node)) {
+        return node.map(item => enforceVerifiedAccomplishmentsFilter(item));
+    }
+    if (!node || typeof node !== 'object') {
+        return node;
+    }
+    const result = {};
+    for (const [key, val] of Object.entries(node)) {
+        if (key === 'accomplishments' && val && typeof val === 'object' && !Array.isArray(val)) {
+            const relFilter = {};
+            for (const op of ['some', 'every', 'none']) {
+                if (val[op] && typeof val[op] === 'object') {
+                    const inner = enforceVerifiedAccomplishmentsFilter(val[op]);
+                    relFilter[op] = {
+                        AND: [
+                            { status: { statusName: 'Verified' } },
+                            inner
+                        ]
+                    };
+                }
+            }
+            result[key] = Object.keys(relFilter).length > 0
+                ? relFilter
+                : { some: { status: { statusName: 'Verified' } } };
+        } else {
+            result[key] = enforceVerifiedAccomplishmentsFilter(val);
+        }
+    }
+    return result;
+}
+
+// Admin GET Users (slim projection + single current record + grantedDate sorting + verified board profiling)
 app.get('/api/admin/users', authenticateAdminToken, async (req, res) => {
     try {
         const hasPage = req.query._page !== undefined;
@@ -2614,7 +2856,56 @@ app.get('/api/admin/users', authenticateAdminToken, async (req, res) => {
             return res.status(400).json({ error: 'Invalid pagination parameters: _page and _per_page must be positive integers' });
         }
 
-        const where = parseWhere(req.query, 'user');
+        const cleanQuery = { ...req.query };
+        const rawBoardFilter = String(cleanQuery._boardFilter ?? cleanQuery.boardFilter ?? '').trim();
+        const rawExamKeyword = String(cleanQuery._examKeyword ?? cleanQuery.examKeyword ?? '').trim();
+        delete cleanQuery._boardFilter;
+        delete cleanQuery.boardFilter;
+        delete cleanQuery._examKeyword;
+        delete cleanQuery.examKeyword;
+
+        const parsedWhere = parseWhere(cleanQuery, 'user');
+        let where = enforceVerifiedAccomplishmentsFilter(parsedWhere);
+
+        const boardConditions = [];
+        if (rawBoardFilter === 'board_passers') {
+            boardConditions.push({ isBoardExam: true });
+        } else if (rawBoardFilter === 'topnotchers') {
+            boardConditions.push({ isBoardExam: true, boardRank: { lte: 10 } });
+        } else if (rawBoardFilter === 'verified_accomplishments') {
+            // Scoped to Verified accomplishments below
+        } else if (rawExamKeyword) {
+            boardConditions.push({ isBoardExam: true });
+        }
+
+        if (rawExamKeyword) {
+            boardConditions.push({
+                OR: [
+                    { examName: { contains: rawExamKeyword } },
+                    { title: { contains: rawExamKeyword } }
+                ]
+            });
+        }
+
+        if (
+            rawBoardFilter === 'board_passers' ||
+            rawBoardFilter === 'topnotchers' ||
+            rawBoardFilter === 'verified_accomplishments' ||
+            rawExamKeyword
+        ) {
+            const verifiedFilter = {
+                accomplishments: {
+                    some: {
+                        AND: [
+                            { status: { statusName: 'Verified' } },
+                            ...boardConditions
+                        ]
+                    }
+                }
+            };
+            where = Object.keys(where).length > 0 ? { AND: [where, verifiedFilter] } : verifiedFilter;
+        }
+
         const isPaginated = page !== undefined && perPage !== undefined;
 
         const rawSort = typeof req.query._sort === 'string' ? req.query._sort.trim() : '';
@@ -2661,7 +2952,8 @@ app.get('/api/admin/users', authenticateAdminToken, async (req, res) => {
                 }
             }
             const orderedUsers = targetIds.map(id => userById.get(id)).filter(Boolean);
-            const enriched = await attachCurrentRecords(orderedUsers);
+            const enrichedWithRecords = await attachCurrentRecords(orderedUsers);
+            const enriched = await attachVerifiedAccomplishments(enrichedWithRecords);
 
             if (isPaginated) {
                 const totalPages = Math.ceil(totalItems / perPage);
@@ -2691,7 +2983,8 @@ app.get('/api/admin/users', authenticateAdminToken, async (req, res) => {
                 }),
                 prisma.user.count({ where })
             ]);
-            const enriched = await attachCurrentRecords(users);
+            const enrichedWithRecords = await attachCurrentRecords(users);
+            const enriched = await attachVerifiedAccomplishments(enrichedWithRecords);
             const totalPages = Math.ceil(totalItems / perPage);
             return res.json({
                 first: 1,
@@ -2710,7 +3003,8 @@ app.get('/api/admin/users', authenticateAdminToken, async (req, res) => {
             ...(perPage !== undefined && { take: perPage }),
             select: adminUserListSelect
         });
-        const enriched = await attachCurrentRecords(users);
+        const enrichedWithRecords = await attachCurrentRecords(users);
+        const enriched = await attachVerifiedAccomplishments(enrichedWithRecords);
         return res.json(formatOutput('user', enriched));
     } catch (error) {
         console.error('Failed to fetch admin users:', error);

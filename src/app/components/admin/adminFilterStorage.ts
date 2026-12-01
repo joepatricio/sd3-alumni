@@ -3,6 +3,7 @@ export const ADMIN_FILTER_STORAGE_KEYS = {
     bulletins: 'admin_bulletins_filters',
     events: 'admin_events_filters',
     donations: 'admin_donations_filters',
+    accomplishments: 'admin_accomplishments_filters',
 } as const;
 
 export type AdminFilterStorageKey =
@@ -24,6 +25,23 @@ export interface AdminUsersFilterState {
     batchRange: string;
     customMinBatch: string;
     customMaxBatch: string;
+    boardFilter: string;
+    examKeyword: string;
+    sortConfig: AdminSortConfig | null;
+    itemsPerPage: number;
+    currentPage: number;
+}
+
+export interface AdminAccomplishmentsFilterState {
+    activeTab: string;
+    searchAlumnus: string;
+    searchText: string;
+    category: string;
+    boardFilter: string;
+    consent: string;
+    datePreset: string;
+    startDate: string;
+    endDate: string;
     sortConfig: AdminSortConfig | null;
     itemsPerPage: number;
     currentPage: number;
@@ -107,6 +125,10 @@ const VALID_CONTENT_SORT_KEYS = new Set<ContentSortKey>([
     'status',
 ]);
 const VALID_DONATION_SORT_KEYS = new Set(['date', 'donor', 'amount']);
+const VALID_ACCOMPLISHMENT_SORT_KEYS = new Set(['submittedAt', 'title', 'alumnus', 'category', 'status']);
+const VALID_USER_BOARD_FILTERS = new Set(['All', 'board_passers', 'topnotchers', 'verified_accomplishments']);
+const VALID_ACCOMPLISHMENT_BOARD_FILTERS = new Set(['All', 'board_passers', 'topnotchers']);
+const VALID_PUBLICATION_CONSENTS = new Set(['All', 'full_name', 'general_terms', 'internal_only']);
 
 export const DEFAULT_ADMIN_USERS_FILTERS: AdminUsersFilterState = {
     activeTab: 'All',
@@ -117,7 +139,24 @@ export const DEFAULT_ADMIN_USERS_FILTERS: AdminUsersFilterState = {
     batchRange: 'All Batches',
     customMinBatch: '',
     customMaxBatch: '',
+    boardFilter: 'All',
+    examKeyword: '',
     sortConfig: null,
+    itemsPerPage: 20,
+    currentPage: 1,
+};
+
+export const DEFAULT_ADMIN_ACCOMPLISHMENTS_FILTERS: AdminAccomplishmentsFilterState = {
+    activeTab: 'All',
+    searchAlumnus: '',
+    searchText: '',
+    category: 'All',
+    boardFilter: 'All',
+    consent: 'All',
+    datePreset: 'all',
+    startDate: '',
+    endDate: '',
+    sortConfig: { key: 'submittedAt', direction: 'desc' },
     itemsPerPage: 20,
     currentPage: 1,
 };
@@ -274,6 +313,11 @@ export function sanitizeAdminUsersFilters(raw: unknown): AdminUsersFilterState {
             ? rawBatchRange
             : DEFAULT_ADMIN_USERS_FILTERS.batchRange;
 
+    const rawBoardFilter = readString(raw.boardFilter, DEFAULT_ADMIN_USERS_FILTERS.boardFilter);
+    const boardFilter = VALID_USER_BOARD_FILTERS.has(rawBoardFilter)
+        ? rawBoardFilter
+        : DEFAULT_ADMIN_USERS_FILTERS.boardFilter;
+
     return {
         activeTab: readString(raw.activeTab, DEFAULT_ADMIN_USERS_FILTERS.activeTab) || 'All',
         searchTerm: readString(raw.searchTerm, DEFAULT_ADMIN_USERS_FILTERS.searchTerm),
@@ -283,10 +327,79 @@ export function sanitizeAdminUsersFilters(raw: unknown): AdminUsersFilterState {
         batchRange,
         customMinBatch: readString(raw.customMinBatch, DEFAULT_ADMIN_USERS_FILTERS.customMinBatch),
         customMaxBatch: readString(raw.customMaxBatch, DEFAULT_ADMIN_USERS_FILTERS.customMaxBatch),
+        boardFilter,
+        examKeyword: readString(raw.examKeyword, DEFAULT_ADMIN_USERS_FILTERS.examKeyword),
         sortConfig: readSortConfig(raw.sortConfig, VALID_USER_SORT_KEYS, DEFAULT_ADMIN_USERS_FILTERS.sortConfig),
         itemsPerPage: readItemsPerPage(raw.itemsPerPage, DEFAULT_ADMIN_USERS_FILTERS.itemsPerPage),
         currentPage: readCurrentPage(raw.currentPage, DEFAULT_ADMIN_USERS_FILTERS.currentPage),
     };
+}
+
+export function sanitizeAdminAccomplishmentsFilters(
+    raw: unknown,
+    options?: { allowedStatuses?: readonly string[]; allowedCategories?: readonly string[] }
+): AdminAccomplishmentsFilterState {
+    const defaults: AdminAccomplishmentsFilterState = {
+        ...DEFAULT_ADMIN_ACCOMPLISHMENTS_FILTERS,
+        sortConfig: DEFAULT_ADMIN_ACCOMPLISHMENTS_FILTERS.sortConfig
+            ? { ...DEFAULT_ADMIN_ACCOMPLISHMENTS_FILTERS.sortConfig }
+            : null,
+    };
+
+    if (!isPlainObject(raw)) {
+        return defaults;
+    }
+
+    const rawTab = readString(raw.activeTab, defaults.activeTab) || 'All';
+    const allowedStatusesSet = options?.allowedStatuses ? new Set(options.allowedStatuses) : undefined;
+    const activeTab = !allowedStatusesSet || allowedStatusesSet.has(rawTab) ? rawTab : 'All';
+
+    const rawCategory = readString(raw.category, defaults.category) || 'All';
+    const allowedCategoriesSet = options?.allowedCategories ? new Set(['All', ...options.allowedCategories]) : undefined;
+    const category = !allowedCategoriesSet || allowedCategoriesSet.has(rawCategory) ? rawCategory : 'All';
+
+    const rawBoardFilter = readString(raw.boardFilter, defaults.boardFilter);
+    const boardFilter = VALID_ACCOMPLISHMENT_BOARD_FILTERS.has(rawBoardFilter) ? rawBoardFilter : defaults.boardFilter;
+
+    const rawConsent = readString(raw.consent, defaults.consent);
+    const consent = VALID_PUBLICATION_CONSENTS.has(rawConsent) ? rawConsent : defaults.consent;
+
+    const rawDatePreset = readString(raw.datePreset, defaults.datePreset);
+    const datePreset = VALID_DATE_PRESETS.has(rawDatePreset) ? rawDatePreset : defaults.datePreset;
+
+    return {
+        activeTab,
+        searchAlumnus: readString(raw.searchAlumnus, defaults.searchAlumnus),
+        searchText: readString(raw.searchText, defaults.searchText),
+        category,
+        boardFilter,
+        consent,
+        datePreset,
+        startDate: readString(raw.startDate, defaults.startDate),
+        endDate: readString(raw.endDate, defaults.endDate),
+        sortConfig: readSortConfig(raw.sortConfig, VALID_ACCOMPLISHMENT_SORT_KEYS, defaults.sortConfig),
+        itemsPerPage: readItemsPerPage(raw.itemsPerPage, defaults.itemsPerPage),
+        currentPage: readCurrentPage(raw.currentPage, defaults.currentPage),
+    };
+}
+
+export function readAdminAccomplishmentsFilters(
+    options?: { allowedStatuses?: readonly string[]; allowedCategories?: readonly string[] },
+    storage?: Storage
+): AdminAccomplishmentsFilterState {
+    return sanitizeAdminAccomplishmentsFilters(
+        readRawSessionObject(ADMIN_FILTER_STORAGE_KEYS.accomplishments, storage),
+        options
+    );
+}
+
+export function writeAdminAccomplishmentsFilters(state: AdminAccomplishmentsFilterState, storage?: Storage): void {
+    writeSessionFilters(
+        ADMIN_FILTER_STORAGE_KEYS.accomplishments,
+        state,
+        DEFAULT_ADMIN_ACCOMPLISHMENTS_FILTERS,
+        storage
+    );
 }
 
 export function readAdminUsersFilters(storage?: Storage): AdminUsersFilterState {

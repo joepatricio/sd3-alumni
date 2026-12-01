@@ -58,10 +58,12 @@ api.interceptors.request.use(config => {
         const adminToken = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('adminToken') : null;
         const userToken = (typeof localStorage !== 'undefined' ? localStorage.getItem('token') : null) ||
             (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('token') : null);
+        const isAdminContext = typeof window !== 'undefined' && window.location.pathname.startsWith('/admin');
         const isAdminRoute = config.url?.startsWith('admin/') ||
             config.url?.startsWith('api/admin/') ||
             config.url?.startsWith('auth/admin/') ||
-            config.url?.startsWith('api/auth/admin/');
+            config.url?.startsWith('api/auth/admin/') ||
+            (isAdminContext && (config.url?.startsWith('accomplishments/') || config.url?.startsWith('api/accomplishments/')));
         const token = isAdminRoute ? adminToken : userToken;
 
         if (token && token !== 'null' && token !== 'undefined') {
@@ -346,6 +348,11 @@ export interface AdminUserRow {
     rawGrantedDate?: number;
     expiryDate?: string;
     rawExpiryDate?: number;
+    boardSummary?: string;
+    isBoardPasser?: boolean;
+    isTopnotcher?: boolean;
+    bestBoardRank?: number | null;
+    verifiedAccomplishmentsCount?: number;
 }
 
 export type PublicationConsent = 'full_name' | 'general_terms' | 'internal_only';

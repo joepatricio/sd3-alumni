@@ -48,6 +48,7 @@ interface DashboardStats {
     approvedBulletins?: number;
     pendingEvents: number;
     approvedEvents: number;
+    reviewAccomplishments?: number;
     donationsTotal: number;
     activeDonorsCount: number;
     recentActivity: Array<{
@@ -55,7 +56,7 @@ interface DashboardStats {
         action: string;
         user: string;
         time: string;
-        type: 'user' | 'content' | 'event' | 'donation';
+        type: 'user' | 'content' | 'event' | 'donation' | 'accomplishment';
     }>;
 }
 
@@ -468,7 +469,7 @@ export function AdminDashboard() {
             );
 
             const totalPendingActions = React.useMemo(
-                () => stats ? stats.pendingUsers + stats.pendingBulletins + stats.flaggedBulletins + stats.pendingEvents : 0,
+                () => stats ? stats.pendingUsers + stats.pendingBulletins + stats.flaggedBulletins + stats.pendingEvents + (stats.reviewAccomplishments || 0) : 0,
                 [stats]
             );
 
@@ -540,7 +541,8 @@ export function AdminDashboard() {
                                     <p className="text-amber-100 text-sm">
                                         {stats.pendingUsers > 0 && `${stats.pendingUsers} pending user approval${stats.pendingUsers > 1 ? 's' : ''}. `}
                                         {(stats.pendingBulletins + stats.flaggedBulletins) > 0 && `${stats.pendingBulletins + stats.flaggedBulletins} bulletin${(stats.pendingBulletins + stats.flaggedBulletins) > 1 ? 's' : ''} awaiting moderation. `}
-                                        {stats.pendingEvents > 0 && `${stats.pendingEvents} event proposal${stats.pendingEvents > 1 ? 's' : ''} pending review.`}
+                                        {stats.pendingEvents > 0 && `${stats.pendingEvents} event proposal${stats.pendingEvents > 1 ? 's' : ''} pending review. `}
+                                        {(stats.reviewAccomplishments || 0) > 0 && `${stats.reviewAccomplishments} accomplishment submission${(stats.reviewAccomplishments || 0) > 1 ? 's' : ''} awaiting review.`}
                                     </p>
                                 </div>
                             </div>
@@ -570,12 +572,20 @@ export function AdminDashboard() {
                                         Events ({stats.pendingEvents}) <ArrowRight size={12} />
                                     </Link>
                                 )}
+                                {(stats.reviewAccomplishments || 0) > 0 && (
+                                    <Link
+                                        to="/admin/accomplishments?tab=Review"
+                                        className="px-3.5 py-1.5 bg-white text-amber-800 hover:bg-amber-50 text-xs font-bold rounded-lg transition-colors flex items-center gap-1 shadow-xs"
+                                    >
+                                        Accomplishments ({stats.reviewAccomplishments}) <ArrowRight size={12} />
+                                    </Link>
+                                )}
                             </div>
                         </div>
                     ) : (
                         <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl p-4 flex items-center gap-3">
                             <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
-                            <p className="text-sm font-medium">No pending bulletins, or events to review.</p>
+                            <p className="text-sm font-medium">No pending users, bulletins, events, or accomplishments to review.</p>
                         </div>
                     )}
                     <div className="p-6 bg-gradient-to-br from-[#1b4332] via-[#0f2e22] to-[#081c15] rounded-xl border border-emerald-800/40 flex flex-col md:flex-row md:items-center justify-between gap-6 relative overflow-hidden group shadow-lg text-white mb-8 mt-4">

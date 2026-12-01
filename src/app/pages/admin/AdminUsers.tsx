@@ -32,6 +32,7 @@ const USER_TABLE_COLUMNS = [
     { key: 'degree', label: 'Degree Program' },
     { key: 'email', label: 'Email' },
     { key: 'batch', label: 'Batch' },
+    { key: 'boardPerformance', label: 'Board Performance' },
     { key: 'grantedDate', label: 'Granted/Expiry Date' },
     { key: 'status', label: 'Status' },
 ] as const satisfies readonly ColumnOption[];
@@ -41,12 +42,56 @@ type UserColumnKey = (typeof USER_TABLE_COLUMNS)[number]['key'];
 const loadCreateUserModal = () => import('@components/admin/CreateUserModal').then(m => ({ default: m.CreateUserModal }));
 const CreateUserModal = lazy(loadCreateUserModal);
 
+interface VerifiedAccomplishmentSummary {
+    id: string;
+    title: string;
+    isBoardExam: boolean;
+    examName?: string | null;
+    examYear?: number | null;
+    boardRank?: number | null;
+    boardRating?: number | null;
+}
+
 interface AdminUserApiItem {
     id: string;
     currentRecordId?: string;
     profile?: ProfileData;
     userStatus?: UserStatusData;
     records?: RecordData[];
+    accomplishments?: VerifiedAccomplishmentSummary[];
+}
+
+function summarizeBoardPerformance(accomplishments?: VerifiedAccomplishmentSummary[]) {
+    const list = accomplishments || [];
+    const boardItems = list.filter(a => a.isBoardExam);
+    const rankedItems = boardItems
+        .filter(a => typeof a.boardRank === 'number' && a.boardRank >= 1)
+        .sort((a, b) => (a.boardRank ?? 9999) - (b.boardRank ?? 9999));
+    const bestRank = rankedItems.length > 0 ? rankedItems[0].boardRank ?? null : null;
+    const isTopnotcher = bestRank !== null && bestRank <= 10;
+    const isBoardPasser = boardItems.length > 0;
+
+    let summary = '—';
+    if (boardItems.length > 0) {
+        const primary = rankedItems[0] || boardItems[0];
+        const parts: string[] = [];
+        if (primary.boardRank != null) parts.push(`Top #${primary.boardRank}`);
+        else parts.push('Board Passer');
+        if (primary.examName) parts.push(primary.examName);
+        if (primary.examYear) parts.push(`(${primary.examYear})`);
+        if (primary.boardRating != null) parts.push(`${primary.boardRating}%`);
+        summary = parts.join(' ');
+    } else if (list.length > 0) {
+        summary = `${list.length} Verified`;
+    }
+
+    return {
+        boardSummary: summary,
+        isBoardPasser,
+        isTopnotcher,
+        bestBoardRank: bestRank,
+        verifiedAccomplishmentsCount: list.length,
+    };
 }
 
 const getUserStatusClass = (status: string) => {
@@ -130,6 +175,23 @@ const UserTableRow = memo(({
                 </td>
             )}
             {visibleColumns.batch && <td className="px-6 py-4">{user.batch}</td>}
+            {visibleColumns.boardPerformance && (
+                <td className="px-6 py-4 whitespace-nowrap" title={user.boardSummary || '—'}>
+                    {user.isTopnotcher && user.bestBoardRank != null ? (
+                        <Badge className="bg-amber-100 text-amber-800 border-amber-300 text-xs">
+                            Top #{user.bestBoardRank}
+                        </Badge>
+                    ) : user.isBoardPasser ? (
+                        <Badge className="bg-emerald-100 text-emerald-800 border-emerald-300 text-xs">
+                            Board Passer
+                        </Badge>
+                    ) : (user.verifiedAccomplishmentsCount || 0) > 0 ? (
+                        <span className="text-xs text-gray-600">{user.verifiedAccomplishmentsCount} Verified</span>
+                    ) : (
+                        <span className="text-gray-400">—</span>
+                    )}
+                </td>
+            )}
             {visibleColumns.grantedDate && (
                 <td className="px-6 py-4 whitespace-nowrap">
                     {user.status === 'Suspended' ? (
@@ -191,6 +253,8 @@ export function AdminUsers() {
     const [batchRange, setBatchRange] = useState<string>(initialFilters.batchRange);
     const [customMinBatch, setCustomMinBatch] = useState<string>(initialFilters.customMinBatch);
     const [customMaxBatch, setCustomMaxBatch] = useState<string>(initialFilters.customMaxBatch);
+    const [boardFilter, setBoardFilter] = useState<string>(initialFilters.boardFilter);
+    const [examKeyword, setExamKeyword] = useState<string>(initialFilters.examKeyword);
 
     // Explicit filter state
     const [appliedSearchTerm, setAppliedSearchTerm] = useState(initialFilters.searchTerm);
@@ -200,6 +264,8 @@ export function AdminUsers() {
     const [appliedBatchRange, setAppliedBatchRange] = useState<string>(initialFilters.batchRange);
     const [appliedCustomMinBatch, setAppliedCustomMinBatch] = useState<string>(initialFilters.customMinBatch);
     const [appliedCustomMaxBatch, setAppliedCustomMaxBatch] = useState<string>(initialFilters.customMaxBatch);
+    const [appliedBoardFilter, setAppliedBoardFilter] = useState<string>(initialFilters.boardFilter);
+    const [appliedExamKeyword, setAppliedExamKeyword] = useState<string>(initialFilters.examKeyword);
 
     // Sorting
     const [sortConfig, setSortConfig] = useState<{ key: string; direction: 'asc' | 'desc' } | null>(initialFilters.sortConfig);
@@ -263,6 +329,8 @@ export function AdminUsers() {
             batchRange: appliedBatchRange,
             customMinBatch: appliedCustomMinBatch,
             customMaxBatch: appliedCustomMaxBatch,
+            boardFilter: appliedBoardFilter,
+            examKeyword: appliedExamKeyword,
             sortConfig,
             itemsPerPage,
             currentPage,
@@ -276,6 +344,8 @@ export function AdminUsers() {
         appliedBatchRange,
         appliedCustomMinBatch,
         appliedCustomMaxBatch,
+        appliedBoardFilter,
+        appliedExamKeyword,
         sortConfig,
         itemsPerPage,
         currentPage,
@@ -348,6 +418,8 @@ export function AdminUsers() {
         setAppliedBatchRange(batchRange);
         setAppliedCustomMinBatch(customMinBatch);
         setAppliedCustomMaxBatch(customMaxBatch);
+        setAppliedBoardFilter(boardFilter);
+        setAppliedExamKeyword(examKeyword);
         setCurrentPage(1);
     };
 
@@ -359,6 +431,8 @@ export function AdminUsers() {
         setBatchRange('All Batches');
         setCustomMinBatch('');
         setCustomMaxBatch('');
+        setBoardFilter('All');
+        setExamKeyword('');
         setAppliedSearchTerm('');
         setAppliedSearchBatch('');
         setAppliedSearchReason('');
@@ -366,6 +440,8 @@ export function AdminUsers() {
         setAppliedBatchRange('All Batches');
         setAppliedCustomMinBatch('');
         setAppliedCustomMaxBatch('');
+        setAppliedBoardFilter('All');
+        setAppliedExamKeyword('');
         setCurrentPage(1);
     };
 
@@ -439,7 +515,9 @@ export function AdminUsers() {
             const res = await api.get('/admin/users', {
                 params: {
                     _sort: sortStr,
-                    _where: Object.keys(whereClause).length > 0 ? JSON.stringify(whereClause) : undefined
+                    _where: Object.keys(whereClause).length > 0 ? JSON.stringify(whereClause) : undefined,
+                    _boardFilter: appliedBoardFilter !== 'All' ? appliedBoardFilter : undefined,
+                    _examKeyword: appliedExamKeyword.trim() ? appliedExamKeyword.trim() : undefined,
                 }
             });
 
@@ -465,11 +543,14 @@ export function AdminUsers() {
                     ? `${u.profile.degree.degreeName} (${u.profile.degree.degreeAbbr})`
                     : 'N/A';
 
+                const boardPerf = summarizeBoardPerformance(u.accomplishments);
+
                 return {
                     name: u.profile?.userName || 'Unknown',
                     degree: degreeDisplay,
                     email: u.profile?.email || 'Unknown',
                     batch: u.profile?.batch || 'Unknown',
+                    boardPerformance: boardPerf.boardSummary,
                     status: u.userStatus?.statusName || 'Unknown',
                     reason: currentRecord?.description || '',
                     grantedDate: formattedGranted,
@@ -482,6 +563,7 @@ export function AdminUsers() {
             if (visibleColumns.degree) csvColumns.push({ header: 'Degree Program', getValue: (u) => u.degree });
             if (visibleColumns.email) csvColumns.push({ header: 'Email', getValue: (u) => u.email });
             if (visibleColumns.batch) csvColumns.push({ header: 'Batch', getValue: (u) => u.batch });
+            if (visibleColumns.boardPerformance) csvColumns.push({ header: 'Board Exam Performance', getValue: (u) => u.boardPerformance });
             if (visibleColumns.status) csvColumns.push({ header: 'Status', getValue: (u) => u.status });
             if (visibleColumns.grantedDate) {
                 csvColumns.push({ header: 'Granted Date', getValue: (u) => u.grantedDate || '' });
@@ -560,7 +642,9 @@ export function AdminUsers() {
                     _page: currentPage,
                     _per_page: itemsPerPage,
                     _sort: sortStr,
-                    _where: Object.keys(whereClause).length > 0 ? JSON.stringify(whereClause) : undefined
+                    _where: Object.keys(whereClause).length > 0 ? JSON.stringify(whereClause) : undefined,
+                    _boardFilter: appliedBoardFilter !== 'All' ? appliedBoardFilter : undefined,
+                    _examKeyword: appliedExamKeyword.trim() ? appliedExamKeyword.trim() : undefined,
                 },
                 signal
             });
@@ -590,6 +674,8 @@ export function AdminUsers() {
                     }
                 }
 
+                const boardPerf = summarizeBoardPerformance(u.accomplishments);
+
                 return {
                     id: u.id,
                     name: u.profile?.userName || 'Unknown',
@@ -602,7 +688,8 @@ export function AdminUsers() {
                     grantedDate: formattedGranted,
                     expiryDate: formattedExpiry,
                     rawGrantedDate: rawGranted,
-                    rawExpiryDate: rawExpiry
+                    rawExpiryDate: rawExpiry,
+                    ...boardPerf,
                 };
             });
 
@@ -627,7 +714,7 @@ export function AdminUsers() {
         const controller = new AbortController();
         fetchUsersList(controller.signal);
         return () => controller.abort();
-    }, [activeTab, appliedSearchTerm, appliedSearchBatch, appliedSearchReason, appliedDegree, appliedBatchRange, appliedCustomMinBatch, appliedCustomMaxBatch, sortConfig, currentPage, itemsPerPage]);
+    }, [activeTab, appliedSearchTerm, appliedSearchBatch, appliedSearchReason, appliedDegree, appliedBatchRange, appliedCustomMinBatch, appliedCustomMaxBatch, appliedBoardFilter, appliedExamKeyword, sortConfig, currentPage, itemsPerPage]);
 
     const totalPages = Math.ceil(totalUsers / itemsPerPage);
     const paginatedUsers = users;
@@ -815,6 +902,9 @@ export function AdminUsers() {
                                         <th className="px-6 py-3 cursor-pointer hover:bg-gray-100 transition-colors" onClick={() => handleSort('batch')}>
                                             <div className="flex items-center gap-1">Batch {renderSortIcon('batch')}</div>
                                         </th>
+                                    )}
+                                    {visibleColumns.boardPerformance && (
+                                        <th className="px-6 py-3 whitespace-nowrap">Board Performance</th>
                                     )}
                                     {visibleColumns.grantedDate && (
                                         <th className="px-6 py-3 whitespace-nowrap cursor-pointer hover:bg-gray-100 transition-colors" onClick={() => handleSort('grantedDate')}>
@@ -1008,6 +1098,35 @@ export function AdminUsers() {
                                     />
                                 </div>
                             )}
+                            <div className="sm:col-span-1 lg:col-span-6">
+                                <Select
+                                    value={boardFilter}
+                                    onValueChange={(val) => {
+                                        setBoardFilter(val);
+                                        setAppliedBoardFilter(val);
+                                        setAppliedExamKeyword(examKeyword);
+                                        setCurrentPage(1);
+                                    }}
+                                >
+                                    <SelectTrigger>
+                                        <SelectValue placeholder="Board Exam Performance (All)" />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                        <SelectItem value="All">Board Exam Performance: All</SelectItem>
+                                        <SelectItem value="board_passers">Board Passers (Verified)</SelectItem>
+                                        <SelectItem value="topnotchers">Board Topnotchers (Top 10 Verified)</SelectItem>
+                                        <SelectItem value="verified_accomplishments">Has Verified Accomplishments</SelectItem>
+                                    </SelectContent>
+                                </Select>
+                            </div>
+                            <div className="sm:col-span-1 lg:col-span-6">
+                                <Input
+                                    placeholder="Filter by verified board exam / accomplishment keyword..."
+                                    value={examKeyword}
+                                    onChange={(e) => setExamKeyword(e.target.value)}
+                                    onKeyDown={(e) => { if (e.key === 'Enter') handleApplyFilters(); }}
+                                />
+                            </div>
                         </div>
                     </div>
 

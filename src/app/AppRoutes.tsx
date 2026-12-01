@@ -35,7 +35,8 @@ const Accomplishments = lazy(() => import('@pages/user/Accomplishments').then(m 
         '/admin/users': () => import('@pages/admin/AdminUsers').then(m => ({ default: m.AdminUsers })),
             '/admin/events': () => import('@pages/admin/AdminEvents').then(m => ({ default: m.AdminEvents })),
                 '/admin/bulletins': () => import('@pages/admin/AdminBulletins').then(m => ({ default: m.AdminBulletins })),
-                    '/admin/donations': () => import('@pages/admin/AdminDonations').then(m => ({ default: m.AdminDonations }))
+                    '/admin/donations': () => import('@pages/admin/AdminDonations').then(m => ({ default: m.AdminDonations })),
+                        '/admin/accomplishments': () => import('@pages/admin/AdminAccomplishments').then(m => ({ default: m.AdminAccomplishments }))
 };
 
 export const prefetchAdminRoutes = () => {
@@ -50,6 +51,7 @@ const AdminUsers = lazy(adminLoaders['/admin/users']);
 const AdminEvents = lazy(adminLoaders['/admin/events']);
 const AdminBulletins = lazy(adminLoaders['/admin/bulletins']);
 const AdminDonations = lazy(adminLoaders['/admin/donations']);
+const AdminAccomplishments = lazy(adminLoaders['/admin/accomplishments']);
 const AdminPreviewWrapper = lazy(() => import('@pages/admin/AdminPreviewWrapper').then(m => ({ default: m.AdminPreviewWrapper })));
 const AdminLogin = lazy(() => import('@pages/admin/AdminLogin').then(m => ({ default: m.AdminLogin })));
 
@@ -106,6 +108,7 @@ export default function AppRoutes() {
                 <Route path="events" element={withSuspense(AdminEvents)} />
                 <Route path="bulletins" element={withSuspense(AdminBulletins)} />
                 <Route path="donations" element={withSuspense(AdminDonations)} />
+                <Route path="accomplishments" element={withSuspense(AdminAccomplishments)} />
                 <Route path="preview/:type/:id" element={withSuspense(AdminPreviewWrapper)} />
             </Route>
             <Route path="/admin/login" element={withSuspense(AdminLogin)} />

@@ -1,5 +1,5 @@
 export const numericFields = new Set([
-    'batch', 'donationAmount', 'achievementTier', 'lat', 'lng', 'responses', 'readTimeMinutes', 'likes', 'eventsAttended', 'eventsCreated', 'bulletinsCreated', 'commentsWritten', 'achievements', 'donatedAmount', 'userConnections'
+    'batch', 'donationAmount', 'achievementTier', 'lat', 'lng', 'responses', 'readTimeMinutes', 'likes', 'eventsAttended', 'eventsCreated', 'bulletinsCreated', 'commentsWritten', 'achievements', 'donatedAmount', 'userConnections', 'boardRank', 'boardRating', 'examYear'
 ]);
 
 export function snakeToCamel(str) {
@@ -102,11 +102,16 @@ function mapKeysAndOperators(obj, modelName) {
                     else if (mappedKey === 'userRsvps') mappedKey = 'rsvps';
                 } else if (modelName === 'donation') {
                     if (mappedKey === 'donationStatus') mappedKey = 'status';
+                } else if (modelName === 'accomplishment') {
+                    if (mappedKey === 'accomplishmentStatus') mappedKey = 'status';
+                    else if (mappedKey === 'accomplishmentCategory') mappedKey = 'category';
                 }
             }
 
             let nextModelName = modelName;
-            if (modelName === 'event') {
+            if (modelName === 'user') {
+                if (mappedKey === 'accomplishments') nextModelName = 'accomplishment';
+            } else if (modelName === 'event') {
                 if (mappedKey === 'status') nextModelName = 'eventStatus';
                 else if (mappedKey === 'category') nextModelName = 'eventCategory';
                 else if (mappedKey === 'rsvps') nextModelName = 'userRsvp';
@@ -115,6 +120,11 @@ function mapKeysAndOperators(obj, modelName) {
                 else if (mappedKey === 'category') nextModelName = 'bulletinCategory';
             } else if (modelName === 'donation') {
                 if (mappedKey === 'status') nextModelName = 'donationStatus';
+            } else if (modelName === 'accomplishment') {
+                if (mappedKey === 'status') nextModelName = 'accomplishmentStatus';
+                else if (mappedKey === 'category') nextModelName = 'accomplishmentCategory';
+                else if (mappedKey === 'user') nextModelName = 'user';
+                else if (mappedKey === 'admin') nextModelName = 'admin';
             }
 
             let finalValue = value;
@@ -150,9 +160,14 @@ function mapFlatKey(key, modelName) {
             else if (mappedPart === 'userRsvps') mappedPart = 'rsvps';
         } else if (currentModel === 'donation') {
             if (mappedPart === 'donationStatus') mappedPart = 'status';
+        } else if (currentModel === 'accomplishment') {
+            if (mappedPart === 'accomplishmentStatus') mappedPart = 'status';
+            else if (mappedPart === 'accomplishmentCategory') mappedPart = 'category';
         }
 
-        if (currentModel === 'event') {
+        if (currentModel === 'user') {
+            if (mappedPart === 'accomplishments') currentModel = 'accomplishment';
+        } else if (currentModel === 'event') {
             if (mappedPart === 'status') currentModel = 'eventStatus';
             else if (mappedPart === 'category') currentModel = 'eventCategory';
             else if (mappedPart === 'rsvps') currentModel = 'userRsvp';
@@ -161,6 +176,11 @@ function mapFlatKey(key, modelName) {
             else if (mappedPart === 'category') currentModel = 'bulletinCategory';
         } else if (currentModel === 'donation') {
             if (mappedPart === 'status') currentModel = 'donationStatus';
+        } else if (currentModel === 'accomplishment') {
+            if (mappedPart === 'status') currentModel = 'accomplishmentStatus';
+            else if (mappedPart === 'category') currentModel = 'accomplishmentCategory';
+            else if (mappedPart === 'user') currentModel = 'user';
+            else if (mappedPart === 'admin') currentModel = 'admin';
         }
 
         return mappedPart;
