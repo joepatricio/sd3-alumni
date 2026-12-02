@@ -588,7 +588,7 @@ test('Milestone 5 QA Matrix — Section C: Data Integrity, Transactions, Concurr
         assert.deepEqual(Buffer.from(await dl2.arrayBuffer()), VALID_PNG_BUFFER);
     });
 
-    await t.test('C3. Batch validation rollback cleans up uploaded files from earlier slots (0 DB rows, 0 orphan files)', async () => {
+    await t.test('C3. Batch validation & mid-transaction DB-layer rollback clean up uploaded files (0 DB rows, 0 orphan files)', async () => {
         const user = fixtures.users.zeroFile;
         const beforeFiles = new Set(listFilesInUserUploadDir(user.id));
         const beforeMe = await (
@@ -597,44 +597,129 @@ test('Milestone 5 QA Matrix — Section C: Data Integrity, Transactions, Concurr
             })
         ).json();
 
-        const f = new FormData();
-        f.append('contactPhone', user.phone);
-        f.append('updateProfilePhone', 'false');
-        f.append('educationStatus', '1');
-        f.append('publicationConsent', 'full_name');
-        f.append(
-            'entries',
-            JSON.stringify([
-                { accomplishmentCategoryId: fixtures.categories['Award / Honor'], title: 'Rollback Entry 1' },
-                { accomplishmentCategoryId: fixtures.categories['Research Grant'], title: 'Rollback Entry 2' },
-                {
-                    accomplishmentCategoryId: fixtures.categories['Board / Licensure Exam'],
-                    title: 'Rollback Entry 3 — Missing examName triggers 400',
-                    // examName intentionally omitted to fail validation on Entry 3
-                },
-            ])
-        );
-        f.append('attachment_0', new Blob([VALID_PDF_BUFFER], { type: 'application/pdf' }), 'rb1.pdf');
-        f.append('attachment_1', new Blob([VALID_PNG_BUFFER], { type: 'image/png' }), 'rb2.png');
+        // Part A: Pre-transaction validation failure on Entry 3 after attachment_0 & attachment_1 uploaded
+        {
+            const f = new FormData();
+            f.append('contactPhone', user.phone);
+            f.append('updateProfilePhone', 'false');
+            f.append('educationStatus', '1');
+            f.append('publicationConsent', 'full_name');
+            f.append(
+                'entries',
+                JSON.stringify([
+                    { accomplishmentCategoryId: fixtures.categories['Award / Honor'], title: 'Rollback Entry 1' },
+                    { accomplishmentCategoryId: fixtures.categories['Research Grant'], title: 'Rollback Entry 2' },
+                    {
+                        accomplishmentCategoryId: fixtures.categories['Board / Licensure Exam'],
+                        title: 'Rollback Entry 3 — Missing examName triggers 400',
+                        // examName intentionally omitted to fail validation on Entry 3
+                    },
+                ])
+            );
+            f.append('attachment_0', new Blob([VALID_PDF_BUFFER], { type: 'application/pdf' }), 'rb1.pdf');
+            f.append('attachment_1', new Blob([VALID_PNG_BUFFER], { type: 'image/png' }), 'rb2.png');
 
-        const res = await fetch(`${env.apiUrl}/api/accomplishments`, {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${user.token}` },
-            body: f,
-        });
-        assert.equal(res.status, 400);
-
-        const afterMe = await (
-            await fetch(`${env.apiUrl}/api/accomplishments/me`, {
+            const res = await fetch(`${env.apiUrl}/api/accomplishments`, {
+                method: 'POST',
                 headers: { Authorization: `Bearer ${user.token}` },
-            })
-        ).json();
-        assert.equal(afterMe.length, beforeMe.length, '0 DB rows should be created on failed batch');
-        assert.deepEqual(
-            new Set(listFilesInUserUploadDir(user.id)),
-            beforeFiles,
-            'Uploaded files for Entries 1-2 must be unlinked on failure'
-        );
+                body: f,
+            });
+            assert.equal(res.status, 400);
+
+            const afterMe = await (
+                await fetch(`${env.apiUrl}/api/accomplishments/me`, {
+                    headers: { Authorization: `Bearer ${user.token}` },
+                })
+            ).json();
+            assert.equal(afterMe.length, beforeMe.length, '0 DB rows should be created on failed batch validation');
+            assert.deepEqual(
+                new Set(listFilesInUserUploadDir(user.id)),
+                beforeFiles,
+                'Uploaded files for Entries 1-2 must be unlinked on validation failure'
+            );
+        }
+
+        // Part B: Mid-transaction DB-layer rollback on Entry 3 inside prisma.$transaction after rows 1-2 & attachment_0/1 are written
+        {
+            assertNotRepoDb(env.tempDbPath);
+            const triggerDb = new Database(env.tempDbPath);
+            try {
+                triggerDb.pragma('busy_timeout = 10000');
+                triggerDb.exec(`
+                    DROP TRIGGER IF EXISTS m5_force_tx_rollback;
+                    CREATE TRIGGER m5_force_tx_rollback
+                    BEFORE INSERT ON Accomplishment
+                    WHEN NEW.title = '__FORCE_TX_ROLLBACK__'
+                    BEGIN
+                        SELECT RAISE(ABORT, 'Simulated mid-transaction DB failure on entry 3');
+                    END;
+                `);
+            } finally {
+                triggerDb.close();
+            }
+
+            try {
+                const f = new FormData();
+                f.append('contactPhone', '+63 999 000 9999');
+                f.append('updateProfilePhone', 'true');
+                f.append('educationStatus', '1');
+                f.append('publicationConsent', 'full_name');
+                f.append(
+                    'entries',
+                    JSON.stringify([
+                        { accomplishmentCategoryId: fixtures.categories['Award / Honor'], title: 'Tx Rollback Entry 1' },
+                        { accomplishmentCategoryId: fixtures.categories['Research Grant'], title: 'Tx Rollback Entry 2' },
+                        { accomplishmentCategoryId: fixtures.categories['Other'], title: '__FORCE_TX_ROLLBACK__' },
+                    ])
+                );
+                f.append('attachment_0', new Blob([VALID_PDF_BUFFER], { type: 'application/pdf' }), 'txrb1.pdf');
+                f.append('attachment_1', new Blob([VALID_PNG_BUFFER], { type: 'image/png' }), 'txrb2.png');
+
+                const res = await fetch(`${env.apiUrl}/api/accomplishments`, {
+                    method: 'POST',
+                    headers: { Authorization: `Bearer ${user.token}` },
+                    body: f,
+                });
+                assert.equal(res.status, 500, `Expected 500 on mid-transaction DB abort, got ${res.status}`);
+
+                const afterTxMe = await (
+                    await fetch(`${env.apiUrl}/api/accomplishments/me`, {
+                        headers: { Authorization: `Bearer ${user.token}` },
+                    })
+                ).json();
+                assert.equal(
+                    afterTxMe.length,
+                    beforeMe.length,
+                    '0 DB rows should persist after mid-transaction rollback on Entry 3'
+                );
+                assert.deepEqual(
+                    new Set(listFilesInUserUploadDir(user.id)),
+                    beforeFiles,
+                    'attachment_0 and attachment_1 written to disk must be unlinked on mid-transaction DB rollback'
+                );
+
+                // Profile.phone update inside the same transaction must also be rolled back
+                const meProfileRes = await fetch(`${env.apiUrl}/api/auth/me`, {
+                    headers: { Authorization: `Bearer ${user.token}` },
+                });
+                assert.equal(meProfileRes.status, 200);
+                const meProfile = await meProfileRes.json();
+                assert.equal(
+                    meProfile.profile?.phone,
+                    user.phone,
+                    'Profile.phone must not mutate when enclosing transaction rolls back'
+                );
+            } finally {
+                assertNotRepoDb(env.tempDbPath);
+                const cleanupDb = new Database(env.tempDbPath);
+                try {
+                    cleanupDb.pragma('busy_timeout = 10000');
+                    cleanupDb.exec('DROP TRIGGER IF EXISTS m5_force_tx_rollback;');
+                } finally {
+                    cleanupDb.close();
+                }
+            }
+        }
     });
 
     await t.test('C4. Withdrawal boundary: DELETE allowed in Review (unlinks file), blocked in Verified/Dubious/Archived', async () => {
@@ -882,7 +967,7 @@ test('Milestone 5 QA Matrix — Section C: Data Integrity, Transactions, Concurr
         assert.equal(afterCycle.statCount, before.statCount + 1, 'Must never double-increment UserStatistic.achievements');
     });
 
-    await t.test('C8. FTS5 BM25 edge cases (empty, whitespace, 1-char, punctuation, operator injection, >200 chars, live create/edit sync)', async () => {
+    await t.test('C8. FTS5 BM25 edge cases (empty, whitespace, 1-char, punctuation, operator injection, >200 chars, live create/edit/delete sync)', async () => {
         const edgeQueries = [
             '',
             '    ',
@@ -903,7 +988,7 @@ test('Milestone 5 QA Matrix — Section C: Data Integrity, Transactions, Concurr
             assert.ok(Array.isArray(unwrap(body)), 'Response should contain data array');
         }
 
-        // Live create -> BM25 hit -> edit -> new token hit, old token miss
+        // Live create -> BM25 hit -> edit -> new token hit, old token miss -> delete -> removed from BM25 via halloffame_fts_ad
         const createRes = await fetch(`${env.apiUrl}/api/admin/hall-of-fame`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
@@ -949,6 +1034,42 @@ test('Milestone 5 QA Matrix — Section C: Data Integrity, Transactions, Concurr
             ).json()
         );
         assert.equal(missOld.some((x) => x.id === created.id), false, 'Edited entry must no longer match removed BM25 token');
+
+        // Delete Hall of Fame row in isolated temp DB to exercise halloffame_fts_ad trigger, then verify BM25 removal over HTTP + FTS5 integrity
+        assertNotRepoDb(env.tempDbPath);
+        const deleteDb = new Database(env.tempDbPath);
+        try {
+            deleteDb.pragma('busy_timeout = 10000');
+            const delInfo = deleteDb.prepare('DELETE FROM HallOfFame WHERE id = ?').run(created.id);
+            assert.equal(delInfo.changes, 1, 'Expected 1 HallOfFame row deleted in temp DB');
+            const ftsAfterDelete = deleteDb
+                .prepare("SELECT id FROM HallOfFameFts WHERE HallOfFameFts MATCH 'BetaTitaniumCompressor'")
+                .all();
+            assert.equal(
+                ftsAfterDelete.some((row) => row.id === created.id),
+                false,
+                'halloffame_fts_ad trigger must remove deleted HallOfFame entry from HallOfFameFts'
+            );
+            // Verify external-content FTS5 index consistency with backing HallOfFame table
+            deleteDb.exec("INSERT INTO HallOfFameFts(HallOfFameFts) VALUES('integrity-check');");
+        } finally {
+            deleteDb.close();
+        }
+
+        const afterDeleteRes = await fetch(
+            `${env.apiUrl}/api/admin/hall-of-fame?searchContent=BetaTitaniumCompressor&_page=1&_per_page=20`,
+            { headers: { Authorization: `Bearer ${adminToken}` } }
+        );
+        assert.equal(afterDeleteRes.status, 200);
+        const afterDeleteBody = await afterDeleteRes.json();
+        const afterDeleteItems = unwrap(afterDeleteBody);
+        assert.equal(
+            afterDeleteItems.some((x) => x.id === created.id),
+            false,
+            'Deleted Hall of Fame entry must no longer appear in BM25 HTTP search results'
+        );
+        assert.equal(afterDeleteItems.length, 0, 'Deleted unique token should return zero BM25 data items');
+        assert.equal(afterDeleteBody.items, 0, 'BM25 items total count must reflect deleted entry removal');
     });
 
     await t.test('C9. Regression check: Achievement/UserAchievement, Bulletins, Admin Bulletins/Events, /api/upload & PRAGMA journal_mode = DELETE', async () => {

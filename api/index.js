@@ -300,9 +300,6 @@ const pathSepLower = path.sep.toLowerCase();
 const uploadsBaseDirReal = fs.existsSync(uploadsBaseDir)
     ? fs.realpathSync.native(uploadsBaseDir)
     : path.resolve(uploadsBaseDir);
-const accomplishmentsDirReal = fs.existsSync(accomplishmentsDir)
-    ? fs.realpathSync.native(accomplishmentsDir)
-    : path.join(uploadsBaseDirReal, 'accomplishments');
 
 function resolveCanonicalWithNative(target) {
     const resolvedTarget = path.resolve(target);
@@ -2792,6 +2789,16 @@ function extractHallOfFameStatusInput(body) {
     return { provided, value: firstNonEmpty };
 }
 
+function hasDisallowedBannerChars(value) {
+    for (let i = 0; i < value.length; i += 1) {
+        const code = value.charCodeAt(i);
+        if (code <= 0x1f || code === 0x7f) {
+            return true;
+        }
+    }
+    return /["'<>\\]/.test(value);
+}
+
 function validateHallOfFameBannerImage(rawBanner) {
     if (rawBanner === undefined || rawBanner === null) {
         return null;
@@ -2803,7 +2810,7 @@ function validateHallOfFameBannerImage(rawBanner) {
     if (trimmed.length === 0) {
         return null;
     }
-    if (trimmed.length > 2048 || /[\u0000-\u001F\u007F"'<>\\]/.test(trimmed)) {
+    if (trimmed.length > 2048 || hasDisallowedBannerChars(trimmed)) {
         throw new HallOfFameHttpError(400, 'Invalid bannerImage URL or path.');
     }
     if (trimmed.startsWith('/')) {
@@ -5046,7 +5053,7 @@ function hasForbiddenGenericQueryParam(query) {
                     for (const item of entry.split(',')) {
                         const trimmed = item.trim();
                         if (!trimmed || trimmed.toLowerCase() === 'none') continue;
-                        if (trimmed.split(/[\[\].:]+/).filter(Boolean).some(seg => FORBIDDEN_GENERIC_FILTER_RELATIONS.has(normalizeFilterKey(seg)))) {
+                        if (trimmed.split(/[[\].:]+/).filter(Boolean).some(seg => FORBIDDEN_GENERIC_FILTER_RELATIONS.has(normalizeFilterKey(seg)))) {
                             return true;
                         }
                     }
@@ -5068,7 +5075,7 @@ function hasForbiddenGenericQueryParam(query) {
                     continue;
                 }
                 const clean = String(f).trim().replace(/^-/, '');
-                if (clean.split(/[\[\].:]+/).filter(Boolean).some(seg => FORBIDDEN_GENERIC_FILTER_RELATIONS.has(normalizeFilterKey(seg)))) {
+                if (clean.split(/[[\].:]+/).filter(Boolean).some(seg => FORBIDDEN_GENERIC_FILTER_RELATIONS.has(normalizeFilterKey(seg)))) {
                     return true;
                 }
             }
@@ -5099,7 +5106,7 @@ function hasForbiddenGenericQueryParam(query) {
         }
         if (rawKey.startsWith('_')) {
             if (rawKey.includes('[') || rawKey.includes('.')) {
-                const bracketSegments = rawKey.split(/[\[\].:]+/).filter(Boolean);
+                const bracketSegments = rawKey.split(/[[\].:]+/).filter(Boolean);
                 if (bracketSegments.some(seg => FORBIDDEN_GENERIC_FILTER_RELATIONS.has(normalizeFilterKey(seg)))) {
                     return true;
                 }
@@ -5112,7 +5119,7 @@ function hasForbiddenGenericQueryParam(query) {
             continue;
         }
         const cleanKey = rawKey.split(':')[0];
-        if (cleanKey.split(/[\[\].]+/).filter(Boolean).some(seg => FORBIDDEN_GENERIC_FILTER_RELATIONS.has(normalizeFilterKey(seg)))) {
+        if (cleanKey.split(/[[\].]+/).filter(Boolean).some(seg => FORBIDDEN_GENERIC_FILTER_RELATIONS.has(normalizeFilterKey(seg)))) {
             return true;
         }
         if (val && typeof val === 'object') {
@@ -5311,7 +5318,7 @@ function hasForbiddenHallOfFameQueryParam(query, isAdminPreview) {
                     for (const item of entry.split(',')) {
                         const trimmed = item.trim();
                         if (!trimmed || trimmed.toLowerCase() === 'none') continue;
-                        if (trimmed.split(/[\[\].:]+/).filter(Boolean).some(seg => isForbiddenHallOfFameKey(seg, isAdminPreview))) {
+                        if (trimmed.split(/[[\].:]+/).filter(Boolean).some(seg => isForbiddenHallOfFameKey(seg, isAdminPreview))) {
                             return true;
                         }
                     }
@@ -5333,7 +5340,7 @@ function hasForbiddenHallOfFameQueryParam(query, isAdminPreview) {
                     continue;
                 }
                 const clean = String(f).trim().replace(/^-/, '');
-                if (clean.split(/[\[\].:]+/).filter(Boolean).some(seg => isForbiddenHallOfFameKey(seg, isAdminPreview))) {
+                if (clean.split(/[[\].:]+/).filter(Boolean).some(seg => isForbiddenHallOfFameKey(seg, isAdminPreview))) {
                     return true;
                 }
             }
@@ -5364,7 +5371,7 @@ function hasForbiddenHallOfFameQueryParam(query, isAdminPreview) {
         }
         if (rawKey.startsWith('_')) {
             if (rawKey.includes('[') || rawKey.includes('.')) {
-                const segments = rawKey.split(/[\[\].:]+/).filter(Boolean);
+                const segments = rawKey.split(/[[\].:]+/).filter(Boolean);
                 if (segments.some(seg => isForbiddenHallOfFameKey(seg, isAdminPreview))) {
                     return true;
                 }
@@ -5377,7 +5384,7 @@ function hasForbiddenHallOfFameQueryParam(query, isAdminPreview) {
             continue;
         }
         const cleanKey = rawKey.split(':')[0];
-        if (cleanKey.split(/[\[\].]+/).filter(Boolean).some(seg => isForbiddenHallOfFameKey(seg, isAdminPreview))) {
+        if (cleanKey.split(/[[\].]+/).filter(Boolean).some(seg => isForbiddenHallOfFameKey(seg, isAdminPreview))) {
             return true;
         }
         if (val && typeof val === 'object') {
