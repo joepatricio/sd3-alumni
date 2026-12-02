@@ -13,6 +13,10 @@ import {
     mapHallOfFameToContentItem,
 } from './adminHallOfFameHelpers';
 
+const HALL_OF_FAME_STATUS_LIST = [...HALL_OF_FAME_STATUSES];
+const HALL_OF_FAME_ASSIGNABLE_STATUS_LIST = [...HALL_OF_FAME_ASSIGNABLE_STATUSES];
+const HALL_OF_FAME_DEGREE_CATEGORY_LIST = [...HALL_OF_FAME_DEGREE_CATEGORIES];
+
 export function AdminHallOfFame() {
     const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
     const [refreshTrigger, setRefreshTrigger] = useState(0);
@@ -46,7 +50,7 @@ export function AdminHallOfFame() {
 
     const handleStatusChange = useCallback(
         async (id: string, newStatus: string, adminNotes?: string | null) => {
-            await api.patch(`/admin/hall-of-fame/${id}/status`, {
+            await api.patch(`/admin/hall-of-fame/${encodeURIComponent(id)}/status`, {
                 status: newStatus,
                 adminNotes,
             });
@@ -110,9 +114,9 @@ export function AdminHallOfFame() {
                 description="Curate, publish, and moderate SEA Alumni Association Hall of Fame entries."
                 contentType="HallOfFame"
                 fetchData={fetchData}
-                statuses={[...HALL_OF_FAME_STATUSES]}
-                assignableStatuses={[...HALL_OF_FAME_ASSIGNABLE_STATUSES]}
-                categories={[...HALL_OF_FAME_DEGREE_CATEGORIES]}
+                statuses={HALL_OF_FAME_STATUS_LIST}
+                assignableStatuses={HALL_OF_FAME_ASSIGNABLE_STATUS_LIST}
+                categories={HALL_OF_FAME_DEGREE_CATEGORY_LIST}
                 primaryColorClass="bg-brand-primary hover:bg-brand-primary-hover text-white"
                 outlineColorClass="text-brand-primary border-brand-primary hover:bg-brand-primary/10"
                 onStatusChange={handleStatusChange}

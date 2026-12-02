@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -133,23 +133,29 @@ export function HallOfFameModal({
     const [loadingAccomplishments, setLoadingAccomplishments] = useState(false);
     const [isAccomplishmentsStub, setIsAccomplishmentsStub] = useState(false);
     const [accomplishmentQuery, setAccomplishmentQuery] = useState('');
-    const [selectedAccomplishment, setSelectedAccomplishment] = useState<ConsentedAccomplishmentSummary | null>(null);
+    const [selectedAccomplishment, setSelectedAccomplishment] = useState<ConsentedAccomplishmentSummary | null>(
+        () => initialData?.accomplishment || null
+    );
 
-    const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+    const [previewUrl, setPreviewUrl] = useState<string | null>(() => initialData?.bannerImage || null);
+    const initializedSessionRef = useRef<string | null>(null);
 
     const form = useForm<HallOfFameFormValues>({
         resolver: zodResolver(formSchema),
         defaultValues: {
-            title: '',
-            degreeId: SEA_WIDE_VALUE,
-            readTimeMinutes: 3,
-            content: '',
-            status: 'Pending',
-            adminNotes: '',
-            bannerImage: null,
-            accomplishmentId: null,
+            title: initialData?.title || '',
+            degreeId: initialData?.degreeId || SEA_WIDE_VALUE,
+            readTimeMinutes: initialData?.readTimeMinutes || 3,
+            content: initialData?.content || initialData?.description || '',
+            status: normalizeAssignableStatus(initialData?.status),
+            adminNotes: initialData?.adminNotes || '',
+            bannerImage: initialData?.bannerImage || null,
+            accomplishmentId: initialData?.accomplishmentId || null,
         },
     });
+
+    const watchedDegreeId = form.watch('degreeId');
+    const watchedAccomplishmentId = form.watch('accomplishmentId');
 
     // Fetch Degree Programs when modal opens
     useEffect(() => {
@@ -204,9 +210,19 @@ export function HallOfFameModal({
         };
     }, [open]);
 
-    // Reset form values whenever modal opens or initialData changes
+    // Initialize form values once per modal session (create or edit:<id>) so async lookups
+    // or parent re-renders never wipe in-progress edits.
     useEffect(() => {
-        if (!open) return;
+        if (!open) {
+            initializedSessionRef.current = null;
+            return;
+        }
+
+        const sessionKey = initialData?.id ? `edit:${initialData.id}` : 'create';
+        if (initializedSessionRef.current === sessionKey) {
+            return;
+        }
+        initializedSessionRef.current = sessionKey;
 
         if (initialData) {
             const matchedDegreeId =
@@ -245,16 +261,43 @@ export function HallOfFameModal({
         setAccomplishmentQuery('');
     }, [open, initialData, degrees, form]);
 
+    // Non-destructive degreeId backfill if only category abbreviation was provided and degrees load later
+    useEffect(() => {
+        if (!open || !initialData || initialData.degreeId || degrees.length === 0) return;
+        if (!initialData.category || initialData.category === 'SEA') return;
+        if (form.getFieldState('degreeId').isDirty) return;
+
+        const matched = degrees.find(
+            (d) => d.degreeAbbr.toUpperCase() === initialData.category?.toUpperCase()
+        );
+        if (matched && form.getValues('degreeId') === SEA_WIDE_VALUE) {
+            form.setValue('degreeId', matched.id, { shouldDirty: false });
+        }
+    }, [open, initialData, degrees, form]);
+
+    // Hydrate selectedAccomplishment summary from fetched consented list if initialData only had accomplishmentId
+    useEffect(() => {
+        if (!open || !watchedAccomplishmentId || selectedAccomplishment) return;
+        const found = consentedAccomplishments.find((item) => item.id === watchedAccomplishmentId);
+        if (found) {
+            setSelectedAccomplishment(found);
+        }
+    }, [open, consentedAccomplishments, watchedAccomplishmentId, selectedAccomplishment]);
+
     const filteredAccomplishments = useMemo(
         () => filterConsentedAccomplishments(consentedAccomplishments, accomplishmentQuery),
         [consentedAccomplishments, accomplishmentQuery]
     );
 
-    const watchedDegreeId = form.watch('degreeId');
     const selectedDegreeAbbr = useMemo(() => {
         if (!watchedDegreeId || watchedDegreeId === SEA_WIDE_VALUE) return 'SEA';
-        return degrees.find((d) => d.id === watchedDegreeId)?.degreeAbbr || 'SEA';
-    }, [watchedDegreeId, degrees]);
+        const found = degrees.find((d) => d.id === watchedDegreeId);
+        if (found) return found.degreeAbbr;
+        if (initialData?.degreeId === watchedDegreeId && initialData.category && initialData.category !== 'SEA') {
+            return initialData.category;
+        }
+        return 'SEA';
+    }, [watchedDegreeId, degrees, initialData?.degreeId, initialData?.category]);
 
     const handleFileSelect = (fileOrUrl: string | File) => {
         if (typeof fileOrUrl !== 'string') return;
@@ -291,7 +334,7 @@ export function HallOfFameModal({
 
         try {
             if (isEditMode && initialData?.id) {
-                await api.patch(`/admin/hall-of-fame/${initialData.id}`, payload);
+                await api.patch(`/admin/hall-of-fame/${encodeURIComponent(initialData.id)}`, payload);
                 toast.success('Hall of Fame entry updated!');
             } else {
                 await api.post('/admin/hall-of-fame', payload);
@@ -374,6 +417,14 @@ export function HallOfFameModal({
                                                 <SelectItem value={SEA_WIDE_VALUE}>
                                                     SEA-wide (No Specific Degree)
                                                 </SelectItem>
+                                                {initialData?.degreeId &&
+                                                    !degrees.some((d) => d.id === initialData.degreeId) && (
+                                                        <SelectItem value={initialData.degreeId}>
+                                                            {initialData.category && initialData.category !== 'SEA'
+                                                                ? initialData.category
+                                                                : 'Loading degree program...'}
+                                                        </SelectItem>
+                                                    )}
                                                 {degrees.map((degree) => (
                                                     <SelectItem key={degree.id} value={degree.id}>
                                                         {degree.degreeAbbr} — {degree.degreeName}
@@ -489,32 +540,42 @@ export function HallOfFameModal({
                                 </div>
                             </div>
 
-                            {selectedAccomplishment ? (
+                            {selectedAccomplishment || watchedAccomplishmentId ? (
                                 <div className="flex items-start justify-between gap-3 rounded-md border border-brand-primary/30 bg-white p-3 shadow-xs">
-                                    <div className="min-w-0 space-y-1">
+                                    <div className="flex-1 min-w-0 space-y-1">
                                         <div className="flex flex-wrap items-center gap-2">
                                             <Award className="w-4 h-4 text-brand-primary shrink-0" />
-                                            <span className="font-semibold text-sm text-gray-900 truncate">
-                                                {selectedAccomplishment.title}
+                                            <span className="font-semibold text-sm text-gray-900 truncate max-w-full">
+                                                {selectedAccomplishment?.title || 'Linked Consented Accomplishment'}
                                             </span>
-                                            <span
-                                                className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${getConsentBadge(selectedAccomplishment.publicationConsent).className}`}
-                                            >
-                                                {getConsentBadge(selectedAccomplishment.publicationConsent).label}
-                                            </span>
+                                            {selectedAccomplishment && (
+                                                <span
+                                                    className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${getConsentBadge(selectedAccomplishment.publicationConsent).className}`}
+                                                >
+                                                    {getConsentBadge(selectedAccomplishment.publicationConsent).label}
+                                                </span>
+                                            )}
                                         </div>
                                         <div className="text-xs text-gray-600 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                                            <span>
-                                                Alumnus:{' '}
-                                                <strong>
-                                                    {selectedAccomplishment.user?.profile?.userName || 'Unknown Alumnus'}
-                                                </strong>
-                                            </span>
-                                            {selectedAccomplishment.category?.categoryName && (
-                                                <span>• {selectedAccomplishment.category.categoryName}</span>
-                                            )}
-                                            {selectedAccomplishment.submittedAt && (
-                                                <span>• {formatDate(selectedAccomplishment.submittedAt, 'short')}</span>
+                                            {selectedAccomplishment ? (
+                                                <>
+                                                    <span>
+                                                        Alumnus:{' '}
+                                                        <strong>
+                                                            {selectedAccomplishment.user?.profile?.userName || 'Unknown Alumnus'}
+                                                        </strong>
+                                                    </span>
+                                                    {selectedAccomplishment.category?.categoryName && (
+                                                        <span>• {selectedAccomplishment.category.categoryName}</span>
+                                                    )}
+                                                    {selectedAccomplishment.submittedAt && (
+                                                        <span>• {formatDate(selectedAccomplishment.submittedAt, 'short')}</span>
+                                                    )}
+                                                </>
+                                            ) : (
+                                                <span className="truncate">
+                                                    Accomplishment ID: <code>{watchedAccomplishmentId}</code>
+                                                </span>
                                             )}
                                         </div>
                                     </div>
@@ -552,7 +613,7 @@ export function HallOfFameModal({
                                         <div className="max-h-44 overflow-y-auto rounded-md border border-gray-200 bg-white divide-y divide-gray-100">
                                             {filteredAccomplishments.map((item) => {
                                                 const consentBadge = getConsentBadge(item.publicationConsent);
-                                                const isPicked = form.watch('accomplishmentId') === item.id;
+                                                const isPicked = watchedAccomplishmentId === item.id;
                                                 return (
                                                     <button
                                                         key={item.id}

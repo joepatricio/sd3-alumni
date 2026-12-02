@@ -31,12 +31,25 @@ export const HALL_OF_FAME_DEGREE_CATEGORIES = [
     'BSCpE',
 ] as const;
 
+const DEGREE_HOVER_CLASS: Record<string, string> = {
+    SEA: 'hover:bg-[#b45309]',
+    BSME: 'hover:bg-[#0c343d]',
+    BSCE: 'hover:bg-[#0d42a0]',
+    BSIE: 'hover:bg-[#6b21a8]',
+    BSEE: 'hover:bg-[#9e7700]',
+    BSECE: 'hover:bg-[#3c78d8]',
+    BSCPE: 'hover:bg-[#274e13]',
+};
+
 export function getHallOfFameDegreeBadgeClass(category: string): string {
     const normalized = (category || '').trim();
-    if (normalized.toLowerCase() === 'sea only' || normalized.toUpperCase() === 'SEA') {
-        return getDegreeBadgeClass('SEA');
-    }
-    return getDegreeBadgeClass(normalized);
+    const key =
+        normalized.toLowerCase() === 'sea only' || normalized.toUpperCase() === 'SEA'
+            ? 'SEA'
+            : normalized.toUpperCase();
+    const baseClass = getDegreeBadgeClass(key);
+    const hoverClass = DEGREE_HOVER_CLASS[key] || 'hover:bg-gray-200';
+    return `${baseClass} ${hoverClass}`;
 }
 
 export interface AdminHallOfFameFetchParams {

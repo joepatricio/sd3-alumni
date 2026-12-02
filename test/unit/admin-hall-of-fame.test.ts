@@ -107,10 +107,13 @@ test('AdminHallOfFame filter storage isolation and sanitization', async (t) => {
 
 test('getHallOfFameDegreeBadgeClass', () => {
     assert.ok(getHallOfFameDegreeBadgeClass('SEA only').includes('#d97706'));
+    assert.ok(getHallOfFameDegreeBadgeClass('SEA only').includes('hover:bg-[#b45309]'));
     assert.ok(getHallOfFameDegreeBadgeClass('SEA').includes('#d97706'));
     assert.ok(getHallOfFameDegreeBadgeClass('BSCE').includes('#1155cc'));
+    assert.ok(getHallOfFameDegreeBadgeClass('BSCE').includes('hover:bg-[#0d42a0]'));
     assert.ok(getHallOfFameDegreeBadgeClass('BSME').includes('#134f5c'));
     assert.ok(getHallOfFameDegreeBadgeClass('BSCpE').includes('#38761d'));
+    assert.ok(getHallOfFameDegreeBadgeClass('BSCpE').includes('hover:bg-[#274e13]'));
 });
 
 test('buildAdminHallOfFameQueryParams', async (t) => {

@@ -1,5 +1,6 @@
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import jwt from 'jsonwebtoken';
 import { startTestEnv } from '../helpers/server.mjs';
 import { launchBrowser, createTrackedPage } from '../helpers/browser.mjs';
 import { getFirstAdmin, mintAdminToken, authenticateAdminPage } from '../helpers/auth.mjs';
@@ -47,6 +48,36 @@ test('Milestone 4 Admin Hall of Fame API stubs enforce auth and return expected 
                 body: method === 'GET' ? undefined : JSON.stringify({ title: 'Test' }),
             });
             assert.equal(res.status, 401, `${method} ${endpoint} should require admin auth`);
+        }
+    });
+
+    await t.test('regular non-admin user tokens are rejected with 403 on all 5 stub routes', async () => {
+        const regularUserToken = jwt.sign(
+            { id: 'regular-user-probe', role: 'user' },
+            env.jwtSecret,
+            { expiresIn: '1h' }
+        );
+        const checks = [
+            ['GET', '/api/admin/hall-of-fame'],
+            ['POST', '/api/admin/hall-of-fame'],
+            ['PATCH', '/api/admin/hall-of-fame/hof-stub-1'],
+            ['PUT', '/api/admin/hall-of-fame/hof-stub-1'],
+            ['PATCH', '/api/admin/hall-of-fame/hof-stub-1/status'],
+            ['POST', '/api/admin/hall-of-fame/hof-stub-1/status'],
+            ['PUT', '/api/admin/hall-of-fame/hof-stub-1/status'],
+            ['GET', '/api/admin/accomplishments/consented'],
+        ];
+
+        for (const [method, endpoint] of checks) {
+            const res = await fetch(`${env.apiUrl}${endpoint}`, {
+                method,
+                headers: {
+                    Authorization: `Bearer ${regularUserToken}`,
+                    ...(method === 'GET' ? {} : { 'Content-Type': 'application/json' }),
+                },
+                body: method === 'GET' ? undefined : JSON.stringify({ title: 'Test' }),
+            });
+            assert.equal(res.status, 403, `${method} ${endpoint} should reject non-admin user token with 403`);
         }
     });
 
@@ -455,6 +486,305 @@ test('Admin Hall of Fame UI: navigation, filters, modal, table customization & B
             assert.equal(state.hasAuthorSearch, true);
 
             tracked.assertNoErrors();
+        } finally {
+            await page.close();
+        }
+    });
+
+    await t.test('HallOfFameModal preserves edits & Unlink across delayed /api/degrees load and handles unhydrated accomplishmentId', async () => {
+        const tracked = await createTrackedPage(browser, { viewport: { width: 1440, height: 900 } });
+        const { page } = tracked;
+        try {
+            await authenticateAdminPage(page, env.baseUrl, adminToken);
+
+            const mockRow = {
+                id: 'hof-bsce-race',
+                contentStatusId: 'cs-pending',
+                degreeId: 'deg-bsce',
+                createdAt: '2026-04-03T08:00:00.000Z',
+                title: 'Original BSCE Feature',
+                readTimeMinutes: 3,
+                content: 'Original detailed content celebrating BSCE topnotcher.',
+                bannerImage: null,
+                adminNotes: 'Draft note',
+                accomplishmentId: 'acc-consented-1',
+                status: { id: 'cs-pending', statusName: 'Pending' },
+                degree: { id: 'deg-bsce', degreeAbbr: 'BSCE', degreeName: 'Bachelor of Science in Civil Engineering' },
+                accomplishment: null,
+            };
+
+            const mockDegrees = [
+                { id: 'deg-bsce', degreeAbbr: 'BSCE', degreeName: 'Bachelor of Science in Civil Engineering' },
+                { id: 'deg-bsme', degreeAbbr: 'BSME', degreeName: 'Bachelor of Science in Mechanical Engineering' },
+            ];
+
+            let capturedPatchBody = null;
+            let degreesResolved = false;
+
+            await page.setRequestInterception(true);
+            page.on('request', (req) => {
+                const url = req.url();
+                if (req.method() === 'GET' && url.includes('/api/admin/hall-of-fame')) {
+                    return req.respond({
+                        status: 200,
+                        contentType: 'application/json',
+                        body: JSON.stringify({ first: 1, prev: null, next: null, last: 1, pages: 1, items: 1, data: [mockRow] }),
+                    });
+                }
+                if (req.method() === 'GET' && url.includes('/api/degrees')) {
+                    setTimeout(() => {
+                        degreesResolved = true;
+                        req.respond({
+                            status: 200,
+                            contentType: 'application/json',
+                            body: JSON.stringify(mockDegrees),
+                        }).catch(() => {});
+                    }, 700);
+                    return;
+                }
+                if (req.method() === 'GET' && url.includes('/api/admin/accomplishments/consented')) {
+                    return req.respond({
+                        status: 200,
+                        contentType: 'application/json',
+                        body: JSON.stringify({ items: 0, data: [] }),
+                    });
+                }
+                if (req.method() === 'PATCH' && url.includes('/api/admin/hall-of-fame/hof-bsce-race')) {
+                    capturedPatchBody = JSON.parse(req.postData() || '{}');
+                    return req.respond({
+                        status: 200,
+                        contentType: 'application/json',
+                        body: JSON.stringify({ ...mockRow, ...capturedPatchBody }),
+                    });
+                }
+                return req.continue();
+            });
+
+            await page.goto(`${env.baseUrl}/admin/hall-of-fame`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+            await page.waitForSelector('table tbody tr', { timeout: 20000 });
+
+            // Open Edit modal while /api/degrees is still in flight
+            await page.evaluate(() => {
+                const editBtn = Array.from(document.querySelectorAll('table tbody tr:first-child button')).find((b) =>
+                    (b.textContent || '').includes('Edit')
+                );
+                editBtn?.click();
+            });
+            await page.waitForSelector('[role="dialog"]', { timeout: 10000 });
+
+            // Immediately before /api/degrees resolves: badge must already show BSCE (not SEA), and Unlink must be visible
+            const preLoadState = await page.evaluate(() => {
+                const dlg = document.querySelector('[role="dialog"]');
+                const badgeTexts = Array.from(dlg?.querySelectorAll('span') || []).map((s) => (s.textContent || '').trim());
+                const unlinkBtn = dlg?.querySelector('button[aria-label="Remove linked accomplishment"]');
+                return {
+                    hasBsceBadge: badgeTexts.includes('BSCE'),
+                    hasUnlinkBtn: Boolean(unlinkBtn),
+                };
+            });
+            assert.equal(preLoadState.hasBsceBadge, true, 'Degree badge should immediately show BSCE while /api/degrees is loading');
+            assert.equal(preLoadState.hasUnlinkBtn, true, 'Unlink button should render even when accomplishment object is not hydrated');
+
+            // Edit Title and click Unlink BEFORE /api/degrees resolves
+            const preEditTitle = await page.$eval('[role="dialog"] input[name="title"]', (el) => el.value);
+            assert.equal(preEditTitle, 'Original BSCE Feature', 'Edit modal should prefill existing title');
+            await page.click('[role="dialog"] input[name="title"]');
+            await page.keyboard.press('End');
+            await page.keyboard.type(' — Edited');
+            await page.click('[role="dialog"] button[aria-label="Remove linked accomplishment"]');
+
+            // Wait for delayed /api/degrees response to arrive and settle
+            await page.waitForFunction(
+                () => {
+                    const trigger = document.querySelector('[role="dialog"] button[aria-label="Degree Program"]');
+                    return trigger && !trigger.hasAttribute('disabled');
+                },
+                { timeout: 10000 }
+            );
+            assert.equal(degreesResolved, true, '/api/degrees should have resolved');
+
+            // Verify edits & Unlink were NOT wiped by degrees loading
+            const postLoadState = await page.evaluate(() => {
+                const dlg = document.querySelector('[role="dialog"]');
+                const titleInput = dlg?.querySelector('input[name="title"]');
+                const unlinkBtn = dlg?.querySelector('button[aria-label="Remove linked accomplishment"]');
+                return {
+                    titleValue: titleInput ? titleInput.value : '',
+                    hasUnlinkBtn: Boolean(unlinkBtn),
+                };
+            });
+            assert.equal(postLoadState.titleValue, 'Original BSCE Feature — Edited', 'Typed title must survive /api/degrees resolution');
+            assert.equal(postLoadState.hasUnlinkBtn, false, 'Unlinked accomplishment must stay unlinked after /api/degrees resolution');
+
+            // Save changes and verify PATCH payload carries accomplishmentId: null and degreeId: 'deg-bsce'
+            await page.evaluate(() => {
+                const submitBtn = document.querySelector('[role="dialog"] button[type="submit"]');
+                submitBtn?.click();
+            });
+            await page.waitForFunction(() => !document.querySelector('[role="dialog"]'), { timeout: 10000 });
+            assert.ok(capturedPatchBody, 'PATCH request should have been sent');
+            assert.equal(capturedPatchBody.title, 'Original BSCE Feature — Edited');
+            assert.equal(capturedPatchBody.degreeId, 'deg-bsce');
+            assert.equal(capturedPatchBody.accomplishmentId, null);
+
+            tracked.assertNoErrors();
+        } finally {
+            await page.close();
+        }
+    });
+
+    await t.test('Date preset preserves BM25 order, degree filter uses matching hover class, and For Review status change removes transitioned row', async () => {
+        const tracked = await createTrackedPage(browser, { viewport: { width: 1440, height: 900 } });
+        const { page } = tracked;
+        try {
+            await authenticateAdminPage(page, env.baseUrl, adminToken);
+
+            let patchStatusShouldSucceed = false;
+            let rowTransitioned = false;
+            const pendingRow = {
+                id: 'hof-review-1',
+                contentStatusId: 'cs-pending',
+                degreeId: 'deg-bsce',
+                createdAt: '2026-04-03T08:00:00.000Z',
+                title: 'Pending For Review Entry',
+                readTimeMinutes: 3,
+                content: 'Awaiting editorial approval.',
+                bannerImage: null,
+                adminNotes: null,
+                accomplishmentId: null,
+                status: { id: 'cs-pending', statusName: 'Pending' },
+                degree: { id: 'deg-bsce', degreeAbbr: 'BSCE', degreeName: 'Civil Engineering' },
+                accomplishment: null,
+            };
+
+            await page.setRequestInterception(true);
+            page.on('request', (req) => {
+                const url = req.url();
+                if (req.method() === 'GET' && url.includes('/api/admin/hall-of-fame')) {
+                    const rows = rowTransitioned ? [] : [pendingRow];
+                    return req.respond({
+                        status: 200,
+                        contentType: 'application/json',
+                        body: JSON.stringify({ first: 1, prev: null, next: null, last: rows.length ? 1 : 0, pages: rows.length ? 1 : 0, items: rows.length, data: rows }),
+                    });
+                }
+                if (req.method() === 'PATCH' && url.includes('/api/admin/hall-of-fame/hof-review-1/status') && patchStatusShouldSucceed) {
+                    rowTransitioned = true;
+                    return req.respond({
+                        status: 200,
+                        contentType: 'application/json',
+                        body: JSON.stringify({ ...pendingRow, status: { id: 'cs-approved', statusName: 'Approved' } }),
+                    });
+                }
+                return req.continue();
+            });
+
+            await page.goto(`${env.baseUrl}/admin/hall-of-fame`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+            await page.waitForSelector('table tbody tr', { timeout: 20000 });
+
+            // 1. Selected Degree Program filter button should use degree-matched hover class (not hover:bg-primary/90)
+            await page.evaluate(() => {
+                const bsceBtn = Array.from(document.querySelectorAll('button')).find((b) => (b.textContent || '').trim() === 'BSCE');
+                bsceBtn?.click();
+            });
+            const bsceClass = await page.evaluate(() => {
+                const bsceBtn = Array.from(document.querySelectorAll('button')).find((b) => (b.textContent || '').trim() === 'BSCE');
+                return bsceBtn?.className || '';
+            });
+            assert.ok(bsceClass.includes('bg-[#1155cc]'), 'Selected BSCE filter button should apply BSCE background');
+            assert.ok(!bsceClass.includes('hover:bg-primary/90'), 'Selected BSCE filter button must not retain dark hover:bg-primary/90');
+
+            // 2. Typing BM25 content query then picking Date Preset ("This Month") must clear _sort to preserve BM25 order
+            const bm25PresetReqPromise = page.waitForRequest(
+                (req) => req.url().includes('/api/admin/hall-of-fame') && req.url().includes('searchContent=licensure'),
+                { timeout: 10000 }
+            );
+            await page.type('input[placeholder="Search by Content (BM25)..."]', 'licensure');
+            await page.evaluate(() => {
+                const trigger = Array.from(document.querySelectorAll('button[role="combobox"]')).find((b) =>
+                    (b.textContent || '').includes('All Time')
+                );
+                trigger?.click();
+            });
+            await page.waitForSelector('[role="listbox"] [role="option"]', { timeout: 5000 });
+            await page.evaluate(() => {
+                const opt = Array.from(document.querySelectorAll('[role="listbox"] [role="option"]')).find((o) =>
+                    (o.textContent || '').trim() === 'This Month'
+                );
+                opt?.click();
+            });
+            const bm25PresetReq = await bm25PresetReqPromise;
+            const bm25PresetUrl = new URL(bm25PresetReq.url());
+            assert.equal(bm25PresetUrl.searchParams.get('searchContent'), 'licensure');
+            assert.equal(bm25PresetUrl.searchParams.get('_sort'), null, 'Date preset with BM25 content search must clear default date sort');
+
+            // 3. Switch to For Review tab (real pointer click for Radix Tabs) and test Status modal
+            const forReviewTabHandle = await page.evaluateHandle(() =>
+                Array.from(document.querySelectorAll('[role="tab"]')).find((t) => (t.textContent || '').trim() === 'For Review') || null
+            );
+            const forReviewTabEl = forReviewTabHandle.asElement();
+            assert.ok(forReviewTabEl, 'For Review tab should exist');
+            await forReviewTabEl.click();
+            await forReviewTabHandle.dispose();
+            await page.waitForFunction(
+                () =>
+                    Array.from(document.querySelectorAll('[role="tab"]')).some(
+                        (t) => (t.textContent || '').trim() === 'For Review' && t.getAttribute('aria-selected') === 'true'
+                    ),
+                { timeout: 5000 }
+            );
+            await page.waitForSelector('table tbody tr button[title="Click to change status"]', { timeout: 10000 });
+            await page.click('table tbody tr button[title="Click to change status"]');
+            await page.waitForSelector('[role="dialog"]', { timeout: 5000 });
+
+            // Change target status to Approved
+            await page.evaluate(() => {
+                const trigger = document.querySelector('[role="dialog"] button[role="combobox"]');
+                trigger?.click();
+            });
+            await page.waitForSelector('[role="listbox"] [role="option"]', { timeout: 5000 });
+            await page.evaluate(() => {
+                const opt = Array.from(document.querySelectorAll('[role="listbox"] [role="option"]')).find((o) =>
+                    (o.textContent || '').trim() === 'Approved'
+                );
+                opt?.click();
+            });
+
+            // 3a. Submit against live 501 stub -> error toast, dialog stays open
+            const stubStatusPromise = page.waitForResponse(
+                (res) => res.request().method() === 'PATCH' && res.url().includes('/api/admin/hall-of-fame/hof-review-1/status'),
+                { timeout: 10000 }
+            );
+            await page.evaluate(() => {
+                const btn = Array.from(document.querySelectorAll('[role="dialog"] button')).find((b) =>
+                    (b.textContent || '').trim() === 'Save Changes'
+                );
+                btn?.click();
+            });
+            const stubStatusRes = await stubStatusPromise;
+            assert.equal(stubStatusRes.status(), 501);
+            await page.waitForFunction(() => document.body.innerText.includes('Milestone 4 API stub'), { timeout: 5000 });
+            const dialogStillOpen = await page.evaluate(() => Boolean(document.querySelector('[role="dialog"]')));
+            assert.equal(dialogStillOpen, true, 'Status modal should stay open when PATCH fails with 501');
+
+            // 3b. Now allow PATCH 200 -> row must be removed from For Review tab
+            patchStatusShouldSucceed = true;
+            await page.evaluate(() => {
+                const btn = Array.from(document.querySelectorAll('[role="dialog"] button')).find((b) =>
+                    (b.textContent || '').trim() === 'Save Changes'
+                );
+                btn?.click();
+            });
+            await page.waitForFunction(() => !document.querySelector('[role="dialog"]'), { timeout: 10000 });
+            await page.waitForFunction(
+                () => document.body.innerText.includes('No items found for this category or search criteria.'),
+                { timeout: 10000 }
+            );
+
+            tracked.assertNoErrors({
+                allowStatuses: [501],
+                ignoreConsolePatterns: [/501/, /Failed to update status/],
+            });
         } finally {
             await page.close();
         }

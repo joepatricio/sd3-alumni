@@ -106,22 +106,23 @@ const ContentTableRow = memo(({
     openStatusModal,
     setEditingItem,
 }: ContentTableRowProps) => {
+    const encodedId = encodeURIComponent(item.id);
     const detailPath =
         item.type === 'Bulletin'
-            ? `/bulletin/${item.id}`
+            ? `/bulletin/${encodedId}`
             : item.type === 'HallOfFame'
-                ? `/hall-of-fame/${item.id}`
-                : `/events/${item.id}`;
+                ? `/hall-of-fame/${encodedId}`
+                : `/events/${encodedId}`;
 
     const previewPath =
         item.type === 'Bulletin'
-            ? `/admin/preview/bulletin/${item.id}`
+            ? `/admin/preview/bulletin/${encodedId}`
             : item.type === 'HallOfFame'
-                ? `/admin/preview/hall-of-fame/${item.id}`
-                : `/admin/preview/event/${item.id}`;
+                ? `/admin/preview/hall-of-fame/${encodedId}`
+                : `/admin/preview/event/${encodedId}`;
 
     const badgeClass = categoryBadgeClassName
-        ? categoryBadgeClassName(item.category)
+        ? categoryBadgeClassName(item.category).replace(/\bhover:\S+/g, '').trim()
         : getCategoryClass(item.category);
 
     return (
@@ -324,11 +325,16 @@ export function AdminContentTable({
     const [totalItems, setTotalItems] = useState(0);
     const [isLoading, setIsLoading] = useState(false);
     const [editingItem, setEditingItem] = useState<ContentItem | null>(null);
+    const [refreshKey, setRefreshKey] = useState(0);
+    const [activeTab, setActiveTab] = useState(() =>
+        urlTab && statuses.includes(urlTab) ? urlTab : initialFilters.activeTab
+    );
 
     // Status Change Modal State
     const [statusModalItem, setStatusModalItem] = useState<ContentItem | null>(null);
     const [statusModalTarget, setStatusModalTarget] = useState<string>('');
     const [statusModalNote, setStatusModalNote] = useState<string>('');
+    const [isSavingStatus, setIsSavingStatus] = useState(false);
 
     const openStatusModal = useCallback((item: ContentItem, targetStatus?: string) => {
         setStatusModalItem(item);
@@ -337,30 +343,40 @@ export function AdminContentTable({
     }, []);
 
     const handleSaveStatusModal = async () => {
-        if (!statusModalItem) return;
+        if (!statusModalItem || isSavingStatus) return;
         const noteToSend = statusModalNote.trim() ? statusModalNote.trim() : null;
+        setIsSavingStatus(true);
         try {
             if (onStatusChange) {
                 await onStatusChange(statusModalItem.id, statusModalTarget, noteToSend);
             }
-            setData(prev => prev.map(item => item.id === statusModalItem.id ? {
-                ...item,
-                status: statusModalTarget,
-                adminNotes: noteToSend
-            } : item));
+            const staysInActiveTab =
+                activeTab === 'All' ||
+                (activeTab === 'For Review'
+                    ? (statusModalTarget === 'Flagged' || statusModalTarget === 'Pending')
+                    : activeTab === statusModalTarget);
+
+            if (staysInActiveTab) {
+                setData(prev => prev.map(item => item.id === statusModalItem.id ? {
+                    ...item,
+                    status: statusModalTarget,
+                    adminNotes: noteToSend
+                } : item));
+            } else {
+                setData(prev => prev.filter(item => item.id !== statusModalItem.id));
+                setTotalItems(prev => Math.max(0, prev - 1));
+                setRefreshKey(k => k + 1);
+            }
             toast.success(`${contentLabel} status updated to ${statusModalTarget}`);
             setStatusModalItem(null);
         } catch (err) {
             console.error("Failed to update status", err);
             const backendError = axios.isAxiosError(err) ? err.response?.data?.error : undefined;
             toast.error(typeof backendError === 'string' && backendError ? backendError : "Failed to update status");
+        } finally {
+            setIsSavingStatus(false);
         }
     };
-
-
-    const [activeTab, setActiveTab] = useState(() =>
-        urlTab && statuses.includes(urlTab) ? urlTab : initialFilters.activeTab
-    );
 
     // Search & Filter state
     const [searchName, setSearchName] = useState(initialFilters.searchName);
@@ -514,6 +530,17 @@ export function AdminContentTable({
             : <ArrowDown size={14} className="text-gray-700 shrink-0" />;
     };
 
+    const syncSecondaryContentSort = (nextSecondary: string, prevSecondary: string) => {
+        if (secondarySearchMode !== 'content') return;
+        const trimmedNext = nextSecondary.trim();
+        const trimmedPrev = prevSecondary.trim();
+        if (trimmedNext && trimmedNext !== trimmedPrev) {
+            setSortConfig(null);
+        } else if (!trimmedNext && trimmedPrev && sortConfig === null) {
+            setSortConfig({ key: 'date', direction: 'desc' });
+        }
+    };
+
     const applyQuickFilter = (filter: 'this_week' | 'this_month' | 'this_year' | 'all') => {
         const now = new Date();
         let start = '';
@@ -537,6 +564,7 @@ export function AdminContentTable({
         setSearchEndDate(end);
 
         // Automatically apply filters
+        syncSecondaryContentSort(searchAuthor, appliedSearchAuthor);
         setAppliedSearchName(searchName);
         setAppliedSearchAuthor(searchAuthor);
         setAppliedSearchStartDate(start);
@@ -586,8 +614,7 @@ export function AdminContentTable({
     ]);
 
     const handleApplyFilters = () => {
-        const trimmedSecondary = searchAuthor.trim();
-        const prevTrimmedSecondary = appliedSearchAuthor.trim();
+        syncSecondaryContentSort(searchAuthor, appliedSearchAuthor);
         setAppliedSearchName(searchName);
         setAppliedSearchAuthor(searchAuthor);
         setAppliedSearchStartDate(searchStartDate);
@@ -595,13 +622,6 @@ export function AdminContentTable({
         setAppliedDatePreset(datePreset);
         setAppliedSearchCategories(searchCategories);
         setAppliedAccountScope(accountScope);
-        if (secondarySearchMode === 'content') {
-            if (trimmedSecondary && trimmedSecondary !== prevTrimmedSecondary) {
-                setSortConfig(null);
-            } else if (!trimmedSecondary && prevTrimmedSecondary && sortConfig === null) {
-                setSortConfig({ key: 'date', direction: 'desc' });
-            }
-        }
         setCurrentPage(1);
     };
 
@@ -659,8 +679,6 @@ export function AdminContentTable({
         document.body.removeChild(link);
         setTimeout(() => URL.revokeObjectURL(url), 1000);
     };
-
-    const [refreshKey, setRefreshKey] = useState(0);
 
     useEffect(() => {
         const controller = new AbortController();
@@ -1092,7 +1110,7 @@ export function AdminContentTable({
             </Tabs >
 
             {/* Status Change / Decision Modal */}
-            <Dialog open={!!statusModalItem} onOpenChange={(open) => !open && setStatusModalItem(null)}>
+            <Dialog open={!!statusModalItem} onOpenChange={(open) => { if (!open && !isSavingStatus) setStatusModalItem(null); }}>
                 <DialogContent>
                     <DialogHeader>
                         <DialogTitle>Update Status: {statusModalItem?.title}</DialogTitle>
@@ -1137,9 +1155,9 @@ export function AdminContentTable({
                         </div>
                     </div>
                     <DialogFooter>
-                        <Button variant="outline" onClick={() => setStatusModalItem(null)}>Cancel</Button>
-                        <Button className="bg-brand-primary hover:bg-brand-primary-hover text-white" onClick={handleSaveStatusModal}>
-                            Save Changes
+                        <Button variant="outline" onClick={() => setStatusModalItem(null)} disabled={isSavingStatus}>Cancel</Button>
+                        <Button className="bg-brand-primary hover:bg-brand-primary-hover text-white" onClick={handleSaveStatusModal} disabled={isSavingStatus}>
+                            {isSavingStatus ? 'Saving...' : 'Save Changes'}
                         </Button>
                     </DialogFooter>
                 </DialogContent>
