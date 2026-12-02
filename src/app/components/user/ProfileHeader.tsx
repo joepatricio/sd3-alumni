@@ -209,7 +209,11 @@ export function ProfileHeader({
                         { id: 'bulletins', label: 'Bulletins', count: 0 },
                         { id: 'comments', label: 'Comments', count: 0 },
                         { id: 'events', label: 'Events', count: 0 },
-                        ...(!isAdminPreview && isOwner ? [{ id: 'donations', label: 'Donations', count: 0 }] : []),
+                        { id: 'hall-of-fame', label: 'Hall of Fame', count: 0 },
+                        ...(!isAdminPreview && isOwner ? [
+                            { id: 'accomplishments', label: 'Accomplishments', count: 0 },
+                            { id: 'donations', label: 'Donations', count: 0 },
+                        ] : []),
                         ...(!isAdminPreview && isOwner && pendingRequestsCount > 0 ? [{ id: 'pending', label: 'Pending Requests', count: pendingRequestsCount, isLink: true, href: '/profile/connections' }] : []),
                     ].map((tab) => (
                         tab.isLink ? (

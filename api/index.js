@@ -1521,6 +1521,159 @@ app.get('/api/accomplishments/me', authenticateToken, async (req, res) => {
     }
 });
 
+app.patch('/api/accomplishments/:id', authenticateToken, async (req, res) => {
+    try {
+        const userRecord = await prisma.user.findUnique({
+            where: { id: req.user.id },
+            include: { userStatus: true }
+        });
+        const statusName = userRecord?.userStatus?.statusName || '';
+        if (ACCOMPLISHMENT_RESTRICTED_STATUSES.has(statusName)) {
+            return res.status(403).json({
+                error: `Forbidden: Accounts with status "${statusName}" cannot edit accomplishments.`
+            });
+        }
+
+        const existing = await prisma.accomplishment.findUnique({
+            where: { id: req.params.id },
+            include: { status: true, category: true }
+        });
+
+        if (!existing) {
+            return res.status(404).json({ error: 'Accomplishment not found' });
+        }
+        if (existing.userId !== req.user.id) {
+            return res.status(403).json({ error: 'Forbidden: You may only edit your own accomplishments' });
+        }
+        if (existing.status?.statusName !== 'Review') {
+            return res.status(400).json({ error: 'Only accomplishments in Review status can be edited' });
+        }
+
+        const body = req.body || {};
+        const nextTitle = body.title !== undefined ? String(body.title).trim() : existing.title;
+        if (!nextTitle) {
+            return res.status(400).json({ error: 'Accomplishment title is required' });
+        }
+
+        const nextCategoryId = body.accomplishmentCategoryId !== undefined
+            ? String(body.accomplishmentCategoryId).trim()
+            : existing.accomplishmentCategoryId;
+        const categoryRecord = await prisma.accomplishmentCategory.findUnique({
+            where: { id: nextCategoryId }
+        });
+        if (!categoryRecord) {
+            return res.status(400).json({ error: 'Invalid accomplishmentCategoryId' });
+        }
+
+        const nextConsent = body.publicationConsent !== undefined
+            ? String(body.publicationConsent).trim()
+            : existing.publicationConsent;
+        if (!ACCOMPLISHMENT_PUBLICATION_CONSENTS.has(nextConsent)) {
+            return res.status(400).json({ error: 'Invalid publicationConsent value' });
+        }
+
+        const nextDetails = body.details !== undefined
+            ? (String(body.details).trim() || null)
+            : existing.details;
+        const nextContactPhone = body.contactPhone !== undefined
+            ? (String(body.contactPhone).trim() || null)
+            : existing.contactPhone;
+        const nextEducationStatus = body.educationStatus !== undefined
+            ? (String(body.educationStatus).trim() || null)
+            : existing.educationStatus;
+        const nextEducationStatusOther = nextEducationStatus === '5'
+            ? (body.educationStatusOther !== undefined
+                ? (String(body.educationStatusOther).trim() || null)
+                : existing.educationStatusOther)
+            : null;
+        if (nextEducationStatus === '5' && !nextEducationStatusOther) {
+            return res.status(400).json({ error: 'Please specify your current education status.' });
+        }
+
+        const isBoardExam = categoryRecord.categoryName === 'Board / Licensure Exam';
+        let nextExamName = null;
+        let nextExamYear = null;
+        let nextBoardRank = null;
+        let nextBoardRating = null;
+
+        if (isBoardExam) {
+            nextExamName = body.examName !== undefined
+                ? String(body.examName).trim()
+                : (existing.examName || '').trim();
+            if (!nextExamName) {
+                return res.status(400).json({ error: 'Exam name is required for Board / Licensure Exam entries' });
+            }
+
+            if (body.examYear !== undefined) {
+                const rawYear = String(body.examYear ?? '').trim();
+                if (rawYear) {
+                    const parsedYear = Number(rawYear);
+                    if (!Number.isInteger(parsedYear) || parsedYear < 1950 || parsedYear > 2100) {
+                        return res.status(400).json({ error: 'Invalid examYear (must be an integer between 1950 and 2100)' });
+                    }
+                    nextExamYear = parsedYear;
+                }
+            } else {
+                nextExamYear = existing.examYear;
+            }
+
+            if (body.boardRank !== undefined) {
+                const rawRank = String(body.boardRank ?? '').trim();
+                if (rawRank) {
+                    const parsedRank = Number(rawRank);
+                    if (!Number.isInteger(parsedRank) || parsedRank < 1) {
+                        return res.status(400).json({ error: 'Invalid boardRank (must be a positive integer)' });
+                    }
+                    nextBoardRank = parsedRank;
+                }
+            } else {
+                nextBoardRank = existing.boardRank;
+            }
+
+            if (body.boardRating !== undefined) {
+                const rawRating = String(body.boardRating ?? '').trim();
+                if (rawRating) {
+                    const parsedRating = Number(rawRating);
+                    if (!Number.isFinite(parsedRating) || parsedRating < 0 || parsedRating > 100) {
+                        return res.status(400).json({ error: 'Invalid boardRating (must be between 0 and 100)' });
+                    }
+                    nextBoardRating = parsedRating;
+                }
+            } else {
+                nextBoardRating = existing.boardRating;
+            }
+        }
+
+        const updated = await prisma.accomplishment.update({
+            where: { id: existing.id },
+            data: {
+                title: nextTitle,
+                details: nextDetails,
+                accomplishmentCategoryId: categoryRecord.id,
+                publicationConsent: nextConsent,
+                contactPhone: nextContactPhone,
+                educationStatus: nextEducationStatus,
+                educationStatusOther: nextEducationStatusOther,
+                isBoardExam,
+                examName: nextExamName,
+                examYear: nextExamYear,
+                boardRank: nextBoardRank,
+                boardRating: nextBoardRating,
+            },
+            include: {
+                status: true,
+                category: true,
+                admin: { select: { id: true, username: true } }
+            }
+        });
+
+        return res.json(updated);
+    } catch (error) {
+        console.error('Error updating accomplishment:', error);
+        return res.status(500).json({ error: 'Failed to update accomplishment' });
+    }
+});
+
 app.delete('/api/accomplishments/:id', authenticateToken, async (req, res) => {
     try {
         const existing = await prisma.accomplishment.findUnique({
@@ -5437,6 +5590,77 @@ function getHallOfFameSelect(isAdminPreview, includeRelations = true) {
         } : {})
     };
 }
+
+app.get('/api/users/:id/hall-of-fame', async (req, res) => {
+    const adminActor = getOptionalAdmin(req);
+    const previewFlag = req.query.preview === 'true' || req.query.preview === '1';
+    const isAdminPreview = Boolean(adminActor) && previewFlag;
+
+    const hasPage = req.query._page !== undefined;
+    const hasPerPage = req.query._per_page !== undefined;
+    const hasLimit = req.query._limit !== undefined;
+    const page = hasPage ? parsePositiveIntParam(req.query._page) : undefined;
+    const perPage = hasPerPage
+        ? parsePositiveIntParam(req.query._per_page)
+        : (hasLimit ? parsePositiveIntParam(req.query._limit) : undefined);
+
+    if ((hasPage && Number.isNaN(page)) || (hasPerPage && Number.isNaN(perPage)) || (!hasPerPage && hasLimit && Number.isNaN(perPage))) {
+        return res.status(400).json({ error: 'Invalid pagination parameters: _page, _per_page, and _limit must be positive integers' });
+    }
+
+    try {
+        const where = {
+            status: isAdminPreview
+                ? { statusName: { not: 'Archived' } }
+                : { statusName: 'Approved' },
+            accomplishment: {
+                userId: req.params.id,
+                publicationConsent: { in: ['full_name', 'general_terms'] }
+            }
+        };
+        const orderBy = [{ createdAt: 'desc' }];
+        const select = getHallOfFameSelect(isAdminPreview, true);
+
+        let payload;
+        if (page !== undefined && perPage !== undefined) {
+            const skip = (page - 1) * perPage;
+            const [data, totalItems] = await Promise.all([
+                prisma.hallOfFame.findMany({ where, orderBy, skip, take: perPage, select }),
+                prisma.hallOfFame.count({ where })
+            ]);
+            const totalPages = Math.ceil(totalItems / perPage);
+            payload = {
+                first: 1,
+                prev: page > 1 ? page - 1 : null,
+                next: page < totalPages ? page + 1 : null,
+                last: totalPages,
+                pages: totalPages,
+                items: totalItems,
+                data: formatOutput('hallOfFame', data)
+            };
+        } else if (perPage !== undefined) {
+            const [data, totalItems] = await Promise.all([
+                prisma.hallOfFame.findMany({ where, orderBy, take: perPage, select }),
+                prisma.hallOfFame.count({ where })
+            ]);
+            payload = {
+                items: totalItems,
+                data: formatOutput('hallOfFame', data)
+            };
+        } else {
+            const data = await prisma.hallOfFame.findMany({ where, orderBy, select });
+            payload = formatOutput('hallOfFame', data);
+        }
+
+        if (isAdminPreview) {
+            res.set('Cache-Control', 'private, no-store');
+        }
+        return res.json(payload);
+    } catch (error) {
+        console.error('GET /api/users/:id/hall-of-fame failed:', error);
+        return res.status(500).json({ error: 'Failed to fetch user Hall of Fame entries' });
+    }
+});
 
 app.get('/api/hallOfFame', async (req, res) => {
     const adminActor = getOptionalAdmin(req);

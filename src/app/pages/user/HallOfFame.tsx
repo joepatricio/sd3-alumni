@@ -43,7 +43,7 @@ export function HallOfFame() {
         storedFilters.viewMode === 'headline' ? HEADLINE_ITEMS_PER_PAGE : ARTICLE_ITEMS_PER_PAGE
     );
 
-    const { session } = useAuth();
+    const { session, isLoading: authLoading, isRestricted } = useAuth();
     const [entries, setEntries] = useState<HallOfFameData[]>([]);
     const [totalEntries, setTotalEntries] = useState(0);
     const [degrees, setDegrees] = useState<DegreeData[]>([]);
@@ -172,7 +172,10 @@ export function HallOfFame() {
         dateTo,
     });
 
-    const canSubmitAccomplishment = currentUserStatus === 'Regular' || currentUserStatus === 'Official';
+    const canSubmitAccomplishment =
+        !authLoading &&
+        !isRestricted &&
+        (!session?.userId || currentUserStatus === 'Regular' || currentUserStatus === 'Official');
 
     return (
         <div className="min-h-screen bg-gray-50">
@@ -180,19 +183,19 @@ export function HallOfFame() {
             <div>
                 <div className="max-w-6xl mx-auto px-4 md:px-8 py-8">
                     <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-                        <div>
-                            <h1 className="text-3xl font-bold mb-2">Hall of Fame</h1>
-                            <p className="text-gray-600">
+                        <div className="min-w-0">
+                            <h1 className="text-3xl font-bold mb-1.5">Hall of Fame</h1>
+                            <p className="text-sm text-gray-600 max-w-2xl">
                                 Celebrating the distinguished achievements and milestones of USJ-R School of
-                                Engineering &amp; Architecture alumni
+                                Engineering &amp; Architecture alumni.
                             </p>
                         </div>
                         {canSubmitAccomplishment && (
                             <Link
                                 to="/accomplishments"
-                                className="flex items-center justify-center gap-2 bg-brand-primary text-white px-6 py-3 rounded-lg hover:bg-brand-primary-hover transition-colors font-semibold shrink-0"
+                                className="flex items-center justify-center gap-2 bg-brand-primary text-white px-5 py-2.5 rounded-lg hover:bg-brand-primary-hover transition-colors font-semibold text-sm shrink-0"
                             >
-                                <Award className="w-5 h-5" />
+                                <Award className="w-4 h-4" />
                                 <span>Submit Accomplishment</span>
                             </Link>
                         )}

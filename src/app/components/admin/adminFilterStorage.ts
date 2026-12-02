@@ -39,8 +39,7 @@ export interface AdminAccomplishmentsFilterState {
     activeTab: string;
     searchAlumnus: string;
     searchText: string;
-    category: string;
-    boardFilter: string;
+    categories: string[];
     consent: string;
     datePreset: string;
     startDate: string;
@@ -130,7 +129,6 @@ const VALID_CONTENT_SORT_KEYS = new Set<ContentSortKey>([
 const VALID_DONATION_SORT_KEYS = new Set(['date', 'donor', 'amount']);
 const VALID_ACCOMPLISHMENT_SORT_KEYS = new Set(['submittedAt', 'title', 'alumnus', 'category', 'status']);
 const VALID_USER_BOARD_FILTERS = new Set(['All', 'board_passers', 'topnotchers', 'verified_accomplishments']);
-const VALID_ACCOMPLISHMENT_BOARD_FILTERS = new Set(['All', 'board_passers', 'topnotchers']);
 const VALID_PUBLICATION_CONSENTS = new Set(['All', 'full_name', 'general_terms', 'internal_only']);
 
 export const DEFAULT_ADMIN_USERS_FILTERS: AdminUsersFilterState = {
@@ -153,8 +151,7 @@ export const DEFAULT_ADMIN_ACCOMPLISHMENTS_FILTERS: AdminAccomplishmentsFilterSt
     activeTab: 'All',
     searchAlumnus: '',
     searchText: '',
-    category: 'All',
-    boardFilter: 'All',
+    categories: ['All'],
     consent: 'All',
     datePreset: 'all',
     startDate: '',
@@ -344,6 +341,7 @@ export function sanitizeAdminAccomplishmentsFilters(
 ): AdminAccomplishmentsFilterState {
     const defaults: AdminAccomplishmentsFilterState = {
         ...DEFAULT_ADMIN_ACCOMPLISHMENTS_FILTERS,
+        categories: [...DEFAULT_ADMIN_ACCOMPLISHMENTS_FILTERS.categories],
         sortConfig: DEFAULT_ADMIN_ACCOMPLISHMENTS_FILTERS.sortConfig
             ? { ...DEFAULT_ADMIN_ACCOMPLISHMENTS_FILTERS.sortConfig }
             : null,
@@ -357,12 +355,10 @@ export function sanitizeAdminAccomplishmentsFilters(
     const allowedStatusesSet = options?.allowedStatuses ? new Set(options.allowedStatuses) : undefined;
     const activeTab = !allowedStatusesSet || allowedStatusesSet.has(rawTab) ? rawTab : 'All';
 
-    const rawCategory = readString(raw.category, defaults.category) || 'All';
-    const allowedCategoriesSet = options?.allowedCategories ? new Set(['All', ...options.allowedCategories]) : undefined;
-    const category = !allowedCategoriesSet || allowedCategoriesSet.has(rawCategory) ? rawCategory : 'All';
-
-    const rawBoardFilter = readString(raw.boardFilter, defaults.boardFilter);
-    const boardFilter = VALID_ACCOMPLISHMENT_BOARD_FILTERS.has(rawBoardFilter) ? rawBoardFilter : defaults.boardFilter;
+    const allowedCategoriesSet = options?.allowedCategories
+        ? new Set(['All', ...options.allowedCategories])
+        : undefined;
+    const categories = readStringArray(raw.categories, ['All'], allowedCategoriesSet);
 
     const rawConsent = readString(raw.consent, defaults.consent);
     const consent = VALID_PUBLICATION_CONSENTS.has(rawConsent) ? rawConsent : defaults.consent;
@@ -374,8 +370,7 @@ export function sanitizeAdminAccomplishmentsFilters(
         activeTab,
         searchAlumnus: readString(raw.searchAlumnus, defaults.searchAlumnus),
         searchText: readString(raw.searchText, defaults.searchText),
-        category,
-        boardFilter,
+        categories,
         consent,
         datePreset,
         startDate: readString(raw.startDate, defaults.startDate),

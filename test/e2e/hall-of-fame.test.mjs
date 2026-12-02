@@ -122,6 +122,8 @@ function seedBrowserFixtures(dbPath, adminId) {
         assert.ok(accStatus && accCategory, 'Expected AccomplishmentStatus and AccomplishmentCategory rows');
 
         const accId = 'e2e-hof-acc-1';
+        db.prepare('DELETE FROM HallOfFame').run();
+        db.prepare('DELETE FROM Accomplishment WHERE id = ?').run(accId);
         db.prepare(`
             INSERT INTO Accomplishment (
                 id, userId, accomplishmentStatusId, accomplishmentCategoryId, submissionBatchId,
@@ -408,7 +410,7 @@ test('Guest /hall-of-fame: Approved-only feed, Article/Headline views, Departmen
         assert.ok(!initialText.includes('Rejected SEA Feature'), 'Rejected entry must not render for guest');
         assert.ok(!initialText.includes('Archived SEA Feature'), 'Archived entry must not render for guest');
 
-        // Guest should NOT see Submit Accomplishment button, and sidebar must NOT have Scope filter
+        // Guest sees Submit Accomplishment CTA (routes to login via /accomplishments), and sidebar must NOT have Scope filter
         const guestChecks = await page.evaluate(() => ({
             hasSubmitBtn: Boolean(document.querySelector('a[href="/accomplishments"]')),
             hasScopeText: (document.body.textContent || '').includes('Official posts only'),
@@ -417,7 +419,7 @@ test('Guest /hall-of-fame: Approved-only feed, Article/Headline views, Departmen
                 (img) => img.getAttribute('alt') === 'BSCpE Topnotcher Honor' && img.complete && img.naturalWidth > 0
             ),
         }));
-        assert.equal(guestChecks.hasSubmitBtn, false, 'Submit Accomplishment must be hidden for guests');
+        assert.equal(guestChecks.hasSubmitBtn, true, 'Submit Accomplishment CTA should be visible for guests');
         assert.equal(guestChecks.hasScopeText, false, 'Hall of Fame sidebar must not have Scope filter');
         assert.equal(guestChecks.hasAdminAttribution, true, 'Article view should show SEA Alumni Association Admins');
 

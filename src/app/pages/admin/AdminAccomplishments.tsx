@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
@@ -67,7 +67,6 @@ const ACCOMPLISHMENT_TABLE_COLUMNS = [
     { key: 'title', label: 'Title' },
     { key: 'alumnus', label: 'Alumnus' },
     { key: 'category', label: 'Category' },
-    { key: 'boardExam', label: 'Board Exam' },
     { key: 'consent', label: 'Consent' },
     { key: 'submittedAt', label: 'Submitted' },
     { key: 'status', label: 'Status' },
@@ -82,15 +81,27 @@ const CONSENT_SHORT_LABELS: Record<string, string> = {
 };
 
 const FALLBACK_STATUSES = ['Review', 'Verified', 'Dubious', 'Archived'];
+const BOARD_CATEGORY_NAME = 'Board / Licensure Exam';
+const BOARD_TOPNOTCHERS_CATEGORY = 'Board / Licensure Exam (Topnotchers)';
 
-function formatBoardMeta(item: AccomplishmentData): string {
-    if (!item.isBoardExam) return '—';
-    const parts: string[] = [];
-    if (item.examName) parts.push(item.examName);
-    if (item.examYear) parts.push(`(${item.examYear})`);
-    if (item.boardRank != null) parts.push(`Top ${item.boardRank}`);
-    if (item.boardRating != null) parts.push(`${item.boardRating}%`);
-    return parts.length > 0 ? parts.join(' • ') : 'Board Exam';
+function isBoardAccomplishment(item: AccomplishmentData): boolean {
+    return Boolean(item.isBoardExam || item.category?.categoryName === BOARD_CATEGORY_NAME);
+}
+
+function isTopnotcher(item: AccomplishmentData): boolean {
+    return isBoardAccomplishment(item) && item.boardRank != null && item.boardRank <= 10;
+}
+
+function formatCombinedCategory(item: AccomplishmentData): string {
+    if (isBoardAccomplishment(item)) {
+        const examLabel = item.examName?.trim() || BOARD_CATEGORY_NAME;
+        const prefix = isTopnotcher(item) ? `[Topnotcher - Top ${item.boardRank}] ` : '';
+        const meta: string[] = [];
+        if (item.examYear) meta.push(`(${item.examYear})`);
+        if (item.boardRating != null) meta.push(`${item.boardRating}%`);
+        return `${prefix}${examLabel}${meta.length > 0 ? ` ${meta.join(' • ')}` : ''}`;
+    }
+    return item.category?.categoryName || 'N/A';
 }
 
 export function AdminAccomplishments() {
@@ -118,8 +129,7 @@ export function AdminAccomplishments() {
     // Draft filter inputs
     const [searchAlumnus, setSearchAlumnus] = useState(initialFilters.searchAlumnus);
     const [searchText, setSearchText] = useState(initialFilters.searchText);
-    const [selectedCategory, setSelectedCategory] = useState(initialFilters.category);
-    const [boardFilter, setBoardFilter] = useState(initialFilters.boardFilter);
+    const [selectedCategories, setSelectedCategories] = useState<string[]>(initialFilters.categories);
     const [selectedConsent, setSelectedConsent] = useState(initialFilters.consent);
     const [datePreset, setDatePreset] = useState(initialFilters.datePreset);
     const [startDate, setStartDate] = useState(initialFilters.startDate);
@@ -128,8 +138,7 @@ export function AdminAccomplishments() {
     // Applied filter states
     const [appliedSearchAlumnus, setAppliedSearchAlumnus] = useState(initialFilters.searchAlumnus);
     const [appliedSearchText, setAppliedSearchText] = useState(initialFilters.searchText);
-    const [appliedCategory, setAppliedCategory] = useState(initialFilters.category);
-    const [appliedBoardFilter, setAppliedBoardFilter] = useState(initialFilters.boardFilter);
+    const [appliedCategories, setAppliedCategories] = useState<string[]>(initialFilters.categories);
     const [appliedConsent, setAppliedConsent] = useState(initialFilters.consent);
     const [appliedDatePreset, setAppliedDatePreset] = useState(initialFilters.datePreset);
     const [appliedStartDate, setAppliedStartDate] = useState(initialFilters.startDate);
@@ -176,8 +185,7 @@ export function AdminAccomplishments() {
             activeTab,
             searchAlumnus: appliedSearchAlumnus,
             searchText: appliedSearchText,
-            category: appliedCategory,
-            boardFilter: appliedBoardFilter,
+            categories: appliedCategories,
             consent: appliedConsent,
             datePreset: appliedDatePreset,
             startDate: appliedStartDate,
@@ -190,8 +198,7 @@ export function AdminAccomplishments() {
         activeTab,
         appliedSearchAlumnus,
         appliedSearchText,
-        appliedCategory,
-        appliedBoardFilter,
+        appliedCategories,
         appliedConsent,
         appliedDatePreset,
         appliedStartDate,
@@ -200,6 +207,23 @@ export function AdminAccomplishments() {
         itemsPerPage,
         currentPage,
     ]);
+
+    const selectableCategoryOptions = useMemo(() => {
+        const names = categories.map(c => c.categoryName);
+        const options: string[] = [];
+        let insertedTopnotchers = false;
+        for (const name of names) {
+            options.push(name);
+            if (name === BOARD_CATEGORY_NAME) {
+                options.push(BOARD_TOPNOTCHERS_CATEGORY);
+                insertedTopnotchers = true;
+            }
+        }
+        if (!insertedTopnotchers) {
+            options.push(BOARD_CATEGORY_NAME, BOARD_TOPNOTCHERS_CATEGORY);
+        }
+        return options;
+    }, [categories]);
 
     // Fetch lookups
     useEffect(() => {
@@ -220,9 +244,18 @@ export function AdminAccomplishments() {
                     setActiveTab(prev => (validSet.has(prev) ? prev : 'All'));
                 }
                 if (catList.length > 0) {
-                    const validCatIds = new Set(['All', ...catList.map(c => c.id)]);
-                    setSelectedCategory(prev => (validCatIds.has(prev) ? prev : 'All'));
-                    setAppliedCategory(prev => (validCatIds.has(prev) ? prev : 'All'));
+                    const validCatNames = new Set([
+                        'All',
+                        BOARD_CATEGORY_NAME,
+                        BOARD_TOPNOTCHERS_CATEGORY,
+                        ...catList.map(c => c.categoryName),
+                    ]);
+                    const sanitizeSelection = (prev: string[]) => {
+                        const filtered = prev.filter(c => validCatNames.has(c));
+                        return filtered.length > 0 ? filtered : ['All'];
+                    };
+                    setSelectedCategories(sanitizeSelection);
+                    setAppliedCategories(sanitizeSelection);
                 }
             } catch (err) {
                 if (axios.isCancel(err) || (err as { code?: string })?.code === 'ERR_CANCELED' || controller.signal.aborted) {
@@ -265,14 +298,27 @@ export function AdminAccomplishments() {
             });
         }
 
-        if (appliedCategory !== 'All') {
-            andConditions.push({ accomplishmentCategoryId: appliedCategory });
-        }
-
-        if (appliedBoardFilter === 'board_passers') {
-            andConditions.push({ isBoardExam: true });
-        } else if (appliedBoardFilter === 'topnotchers') {
-            andConditions.push({ isBoardExam: true, boardRank: { lte: 10 } });
+        const activeCategoryFilters = appliedCategories.filter(c => c !== 'All');
+        if (activeCategoryFilters.length > 0) {
+            const categoryOrConditions: Array<Record<string, unknown>> = activeCategoryFilters.map(cat => {
+                if (cat === BOARD_TOPNOTCHERS_CATEGORY) {
+                    return { isBoardExam: true, boardRank: { lte: 10 } };
+                }
+                if (cat === BOARD_CATEGORY_NAME) {
+                    return {
+                        OR: [
+                            { isBoardExam: true },
+                            { category: { categoryName: BOARD_CATEGORY_NAME } },
+                        ],
+                    };
+                }
+                return { category: { categoryName: cat } };
+            });
+            andConditions.push(
+                categoryOrConditions.length === 1
+                    ? categoryOrConditions[0]
+                    : { OR: categoryOrConditions }
+            );
         }
 
         if (appliedConsent !== 'All') {
@@ -308,8 +354,7 @@ export function AdminAccomplishments() {
         activeTab,
         appliedSearchAlumnus,
         appliedSearchText,
-        appliedCategory,
-        appliedBoardFilter,
+        appliedCategories,
         appliedConsent,
         appliedStartDate,
         appliedEndDate,
@@ -444,8 +489,7 @@ export function AdminAccomplishments() {
     const handleApplyFilters = () => {
         setAppliedSearchAlumnus(searchAlumnus);
         setAppliedSearchText(searchText);
-        setAppliedCategory(selectedCategory);
-        setAppliedBoardFilter(boardFilter);
+        setAppliedCategories(selectedCategories);
         setAppliedConsent(selectedConsent);
         setAppliedDatePreset(datePreset);
         setAppliedStartDate(startDate);
@@ -456,16 +500,14 @@ export function AdminAccomplishments() {
     const handleClearFilters = () => {
         setSearchAlumnus('');
         setSearchText('');
-        setSelectedCategory('All');
-        setBoardFilter('All');
+        setSelectedCategories(['All']);
         setSelectedConsent('All');
         setDatePreset('all');
         setStartDate('');
         setEndDate('');
         setAppliedSearchAlumnus('');
         setAppliedSearchText('');
-        setAppliedCategory('All');
-        setAppliedBoardFilter('All');
+        setAppliedCategories(['All']);
         setAppliedConsent('All');
         setAppliedDatePreset('all');
         setAppliedStartDate('');
@@ -547,8 +589,7 @@ export function AdminAccomplishments() {
                 csvCols.push({ header: 'Degree', getValue: r => r.user?.profile?.degree?.degreeAbbr || 'N/A' });
                 csvCols.push({ header: 'Batch', getValue: r => r.user?.profile?.batch ?? 'N/A' });
             }
-            if (visibleColumns.category) csvCols.push({ header: 'Category', getValue: r => r.category?.categoryName || 'N/A' });
-            if (visibleColumns.boardExam) csvCols.push({ header: 'Board Exam', getValue: r => formatBoardMeta(r) });
+            if (visibleColumns.category) csvCols.push({ header: 'Category', getValue: r => formatCombinedCategory(r) });
             if (visibleColumns.consent) csvCols.push({ header: 'Publication Consent', getValue: r => CONSENT_SHORT_LABELS[r.publicationConsent] || r.publicationConsent });
             if (visibleColumns.submittedAt) csvCols.push({ header: 'Submitted At', getValue: r => formatDate(r.submittedAt, 'short') });
             if (visibleColumns.status) csvCols.push({ header: 'Status', getValue: r => r.status?.statusName || 'Review' });
@@ -593,11 +634,11 @@ export function AdminAccomplishments() {
             </div>
 
             <Tabs value={activeTab} onValueChange={onTabChange} className="w-full">
-                <div className="overflow-x-auto pb-2">
-                    <TabsList className="inline-flex min-w-full sm:min-w-0">
+                <div className="overflow-x-auto pb-2 flex justify-between items-center gap-4">
+                    <TabsList className="inline-flex min-w-full sm:min-w-0 flex-1">
                         {statusTabs.map(status => (
                             <TabsTrigger key={status} value={status}>
-                                {status === 'All' ? 'All Submissions' : status}
+                                {status}
                             </TabsTrigger>
                         ))}
                     </TabsList>
@@ -606,7 +647,7 @@ export function AdminAccomplishments() {
                 <div className="p-4 bg-white border rounded-md shadow-sm mb-6 flex flex-col gap-4">
                     <div className="flex flex-wrap items-center justify-between gap-4">
                         <div className="text-sm font-medium text-gray-700">Filters</div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 shrink-0">
                             <Button size="sm" variant="outline" onClick={handleClearFilters} className="w-24 border border-gray-300">
                                 Clear
                             </Button>
@@ -616,73 +657,73 @@ export function AdminAccomplishments() {
                         </div>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-center">
-                        <div className="sm:col-span-1 lg:col-span-4 relative">
-                            <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-gray-500" />
-                            <Input
-                                placeholder="Search by alumnus name..."
-                                className="pl-9"
-                                value={searchAlumnus}
-                                onChange={(e) => setSearchAlumnus(e.target.value)}
-                                onKeyDown={(e) => { if (e.key === 'Enter') handleApplyFilters(); }}
-                            />
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                        {/* Row 1: Search */}
+                        <div className="col-span-full flex flex-col sm:flex-row gap-2 min-w-0">
+                            <div className="relative flex items-center flex-1 min-w-0">
+                                <Search className="absolute left-3 text-gray-400 w-4 h-4 pointer-events-none" />
+                                <Input
+                                    placeholder="Search by Title, Details, or Exam..."
+                                    className="pl-9 h-10 w-full bg-white border border-gray-300"
+                                    value={searchText}
+                                    onChange={(e) => setSearchText(e.target.value)}
+                                    onKeyDown={(e) => { if (e.key === 'Enter') handleApplyFilters(); }}
+                                />
+                            </div>
+                            <div className="relative flex items-center flex-1 min-w-0">
+                                <Input
+                                    placeholder="Search by Alumnus..."
+                                    className="h-10 w-full bg-white border border-gray-300"
+                                    value={searchAlumnus}
+                                    onChange={(e) => setSearchAlumnus(e.target.value)}
+                                    onKeyDown={(e) => { if (e.key === 'Enter') handleApplyFilters(); }}
+                                />
+                            </div>
                         </div>
 
-                        <div className="sm:col-span-1 lg:col-span-4 relative">
-                            <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-gray-500" />
-                            <Input
-                                placeholder="Search title, details, or exam..."
-                                className="pl-9"
-                                value={searchText}
-                                onChange={(e) => setSearchText(e.target.value)}
-                                onKeyDown={(e) => { if (e.key === 'Enter') handleApplyFilters(); }}
-                            />
-                        </div>
-
-                        <div className="sm:col-span-1 lg:col-span-4">
-                            <Select
-                                value={selectedCategory}
-                                onValueChange={(val) => {
-                                    setSelectedCategory(val);
-                                    setAppliedCategory(val);
-                                    setCurrentPage(1);
-                                }}
-                            >
-                                <SelectTrigger>
-                                    <SelectValue placeholder="All Categories" />
+                        {/* Row 2: Date (dedicated row matching Admin Hall of Fame) */}
+                        <div className="col-span-full flex flex-wrap items-center gap-2 min-w-0">
+                            <span className="text-sm font-medium text-gray-700 w-28 shrink-0">Date</span>
+                            <Select value={datePreset} onValueChange={handleDatePresetChange}>
+                                <SelectTrigger className="w-[140px] h-10 bg-white text-gray-700 border border-gray-300 shrink-0">
+                                    <SelectValue placeholder="Preset Dates" />
                                 </SelectTrigger>
                                 <SelectContent>
-                                    <SelectItem value="All">All Categories</SelectItem>
-                                    {categories.map(cat => (
-                                        <SelectItem key={cat.id} value={cat.id}>
-                                            {cat.categoryName}
-                                        </SelectItem>
-                                    ))}
+                                    <SelectItem value="all">All Time</SelectItem>
+                                    <SelectItem value="this_week">This Week</SelectItem>
+                                    <SelectItem value="this_month">This Month</SelectItem>
+                                    <SelectItem value="this_year">This Year</SelectItem>
+                                    <SelectItem value="custom">Custom</SelectItem>
                                 </SelectContent>
                             </Select>
+
+                            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+                                <span className={`text-xs shrink-0 ${datePreset === 'custom' ? 'text-gray-500' : 'text-gray-300'}`}>From</span>
+                                <Input
+                                    type="date"
+                                    className="h-10 w-40 bg-white px-2 text-sm text-gray-700 border border-gray-300 disabled:bg-gray-100 disabled:text-gray-400"
+                                    value={startDate}
+                                    disabled={datePreset !== 'custom'}
+                                    onChange={(e) => setStartDate(e.target.value)}
+                                    onKeyDown={(e) => { if (e.key === 'Enter') handleApplyFilters(); }}
+                                    aria-label="Submitted from date"
+                                />
+                                <span className={`text-xs shrink-0 ${datePreset === 'custom' ? 'text-gray-500' : 'text-gray-300'}`}>To</span>
+                                <Input
+                                    type="date"
+                                    className="h-10 w-40 bg-white px-2 text-sm text-gray-700 border border-gray-300 disabled:bg-gray-100 disabled:text-gray-400"
+                                    value={endDate}
+                                    disabled={datePreset !== 'custom'}
+                                    onChange={(e) => setEndDate(e.target.value)}
+                                    onKeyDown={(e) => { if (e.key === 'Enter') handleApplyFilters(); }}
+                                    aria-label="Submitted to date"
+                                />
+                            </div>
                         </div>
 
-                        <div className="sm:col-span-1 lg:col-span-3">
-                            <Select
-                                value={boardFilter}
-                                onValueChange={(val) => {
-                                    setBoardFilter(val);
-                                    setAppliedBoardFilter(val);
-                                    setCurrentPage(1);
-                                }}
-                            >
-                                <SelectTrigger>
-                                    <SelectValue placeholder="Board Exam Filter" />
-                                </SelectTrigger>
-                                <SelectContent>
-                                    <SelectItem value="All">All Submissions</SelectItem>
-                                    <SelectItem value="board_passers">Board Passers</SelectItem>
-                                    <SelectItem value="topnotchers">Topnotchers (Top 10)</SelectItem>
-                                </SelectContent>
-                            </Select>
-                        </div>
-
-                        <div className="sm:col-span-1 lg:col-span-3">
+                        {/* Row 3: Publication Consent dropdown */}
+                        <div className="col-span-full flex flex-wrap items-center gap-2 min-w-0">
+                            <span className="text-sm font-medium text-gray-700 w-28 shrink-0">Consent</span>
                             <Select
                                 value={selectedConsent}
                                 onValueChange={(val) => {
@@ -691,7 +732,7 @@ export function AdminAccomplishments() {
                                     setCurrentPage(1);
                                 }}
                             >
-                                <SelectTrigger>
+                                <SelectTrigger className="w-[200px] h-10 bg-white text-gray-700 border border-gray-300">
                                     <SelectValue placeholder="Publication Consent" />
                                 </SelectTrigger>
                                 <SelectContent>
@@ -703,41 +744,67 @@ export function AdminAccomplishments() {
                             </Select>
                         </div>
 
-                        <div className="sm:col-span-1 lg:col-span-2">
-                            <Select value={datePreset} onValueChange={handleDatePresetChange}>
-                                <SelectTrigger>
-                                    <SelectValue placeholder="Date Range" />
-                                </SelectTrigger>
-                                <SelectContent>
-                                    <SelectItem value="all">All Dates</SelectItem>
-                                    <SelectItem value="this_week">This Week</SelectItem>
-                                    <SelectItem value="this_month">This Month</SelectItem>
-                                    <SelectItem value="this_year">This Year</SelectItem>
-                                    <SelectItem value="custom">Custom Range</SelectItem>
-                                </SelectContent>
-                            </Select>
-                        </div>
-
-                        <div className="sm:col-span-2 lg:col-span-4 flex items-center gap-2">
-                            <Input
-                                type="date"
-                                value={startDate}
-                                onChange={(e) => {
-                                    setDatePreset('custom');
-                                    setStartDate(e.target.value);
+                        {/* Row 4: Merged Categories multi-select chips */}
+                        <div className="flex col-span-full items-center gap-2 overflow-x-auto hide-scrollbar pb-1">
+                            <span className="text-sm font-medium text-gray-700 w-28 shrink-0">
+                                Categories
+                            </span>
+                            <Button
+                                variant={selectedCategories.includes('All') ? 'default' : 'outline'}
+                                className={selectedCategories.includes('All')
+                                    ? 'border border-transparent bg-brand-secondary hover:bg-brand-secondary-hover text-white shrink-0'
+                                    : 'border border-gray-300 shrink-0'}
+                                onClick={() => {
+                                    setSelectedCategories(['All']);
+                                    setAppliedCategories(['All']);
+                                    setCurrentPage(1);
                                 }}
-                                aria-label="Submitted from date"
-                            />
-                            <span className="text-gray-400 shrink-0">-</span>
-                            <Input
-                                type="date"
-                                value={endDate}
-                                onChange={(e) => {
-                                    setDatePreset('custom');
-                                    setEndDate(e.target.value);
+                                size="sm"
+                            >
+                                All
+                            </Button>
+                            {selectableCategoryOptions.map(cat => {
+                                const isSelected = selectedCategories.includes(cat);
+                                const isTopnotcherChip = cat === BOARD_TOPNOTCHERS_CATEGORY;
+                                return (
+                                    <Button
+                                        key={cat}
+                                        variant={isSelected ? 'default' : 'outline'}
+                                        className={isSelected
+                                            ? (isTopnotcherChip
+                                                ? 'border border-amber-400 bg-amber-100 text-amber-900 hover:bg-amber-200 shrink-0'
+                                                : 'border border-transparent bg-brand-primary hover:bg-brand-primary-hover text-white shrink-0')
+                                            : 'border border-gray-300 shrink-0'}
+                                        onClick={() => {
+                                            let next: string[];
+                                            if (selectedCategories.includes(cat)) {
+                                                next = selectedCategories.filter(c => c !== cat);
+                                                if (next.length === 0) next = ['All'];
+                                            } else {
+                                                next = [...selectedCategories.filter(c => c !== 'All'), cat];
+                                            }
+                                            setSelectedCategories(next);
+                                            setAppliedCategories(next);
+                                            setCurrentPage(1);
+                                        }}
+                                        size="sm"
+                                    >
+                                        {cat}
+                                    </Button>
+                                );
+                            })}
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                className="border border-gray-300 shrink-0"
+                                onClick={() => {
+                                    setSelectedCategories(['All']);
+                                    setAppliedCategories(['All']);
+                                    setCurrentPage(1);
                                 }}
-                                aria-label="Submitted to date"
-                            />
+                            >
+                                Clear All
+                            </Button>
                         </div>
                     </div>
                 </div>
@@ -831,9 +898,6 @@ export function AdminAccomplishments() {
                                                             <div className="flex items-center gap-1">Category {renderSortIcon('category')}</div>
                                                         </th>
                                                     )}
-                                                    {visibleColumns.boardExam && (
-                                                        <th className="px-4 py-3 whitespace-nowrap">Board Exam</th>
-                                                    )}
                                                     {visibleColumns.consent && (
                                                         <th className="px-4 py-3 whitespace-nowrap">Consent</th>
                                                     )}
@@ -880,25 +944,29 @@ export function AdminAccomplishments() {
                                                                 </td>
                                                             )}
                                                             {visibleColumns.category && (
-                                                                <td className="px-4 py-3 whitespace-nowrap text-gray-700">
-                                                                    {item.category?.categoryName || 'N/A'}
-                                                                </td>
-                                                            )}
-                                                            {visibleColumns.boardExam && (
-                                                                <td className="px-4 py-3 max-w-[220px]">
-                                                                    {item.isBoardExam ? (
-                                                                        <div className="flex flex-wrap items-center gap-1">
-                                                                            {item.boardRank != null && item.boardRank <= 10 && (
-                                                                                <Badge className="bg-amber-100 text-amber-800 border-amber-300 text-[11px]">
-                                                                                    Top {item.boardRank}
-                                                                                </Badge>
+                                                                <td className="px-4 py-3 max-w-[260px]">
+                                                                    {isBoardAccomplishment(item) ? (
+                                                                        <div className="space-y-0.5">
+                                                                            <div className="flex flex-wrap items-center gap-1.5">
+                                                                                {isTopnotcher(item) && (
+                                                                                    <Badge className="bg-amber-100 text-amber-800 border border-amber-300 text-[11px] shrink-0">
+                                                                                        Topnotcher{item.boardRank != null ? ` • Top ${item.boardRank}` : ''}
+                                                                                    </Badge>
+                                                                                )}
+                                                                                <span className="text-sm font-medium text-gray-800 truncate" title={formatCombinedCategory(item)}>
+                                                                                    {item.examName?.trim() || BOARD_CATEGORY_NAME}
+                                                                                </span>
+                                                                            </div>
+                                                                            {(item.examYear || item.boardRating != null) && (
+                                                                                <div className="text-xs text-gray-500">
+                                                                                    {[item.examYear ? String(item.examYear) : null, item.boardRating != null ? `${item.boardRating}%` : null].filter(Boolean).join(' • ')}
+                                                                                </div>
                                                                             )}
-                                                                            <span className="text-xs text-gray-700 truncate" title={formatBoardMeta(item)}>
-                                                                                {formatBoardMeta(item)}
-                                                                            </span>
                                                                         </div>
                                                                     ) : (
-                                                                        <span className="text-gray-400">—</span>
+                                                                        <span className="text-gray-700 whitespace-nowrap">
+                                                                            {item.category?.categoryName || 'N/A'}
+                                                                        </span>
                                                                     )}
                                                                 </td>
                                                             )}

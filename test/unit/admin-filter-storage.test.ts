@@ -273,8 +273,7 @@ test('AdminAccomplishments filter storage', async (t) => {
             activeTab: 'Verified',
             searchAlumnus: 'Maria',
             searchText: 'Licensure',
-            category: 'Board / Licensure Exam',
-            boardFilter: 'topnotchers',
+            categories: ['Board / Licensure Exam (Topnotchers)', 'Research Grant'],
             consent: 'full_name',
             datePreset: 'this_year',
             startDate: '2026-01-01',
@@ -294,7 +293,7 @@ test('AdminAccomplishments filter storage', async (t) => {
     await t.test('sanitizes invalid accomplishments filter values', () => {
         const sanitized = sanitizeAdminAccomplishmentsFilters({
             activeTab: '',
-            boardFilter: 'unknown',
+            categories: [],
             consent: 'public_all',
             datePreset: 'forever',
             sortConfig: { key: 'badKey', direction: 'asc' },

@@ -799,9 +799,9 @@ ACCOMPLISHMENT_TEMPLATES = {
 }
 
 HALL_OF_FAME_BANNER_POOL = [
-    "/uploads/bulletin-success.jpg",
-    "/uploads/bulletin-image.jpg",
-    "/uploads/events-conference.jpg",
+    "/images/bulletin-success.jpg",
+    "/images/bulletin-image.jpg",
+    "/images/events-conference.jpeg",
     None,
 ]
 

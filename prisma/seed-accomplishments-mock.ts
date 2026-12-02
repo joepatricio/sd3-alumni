@@ -110,9 +110,9 @@ const NON_BOARD_TEMPLATES: Record<string, Array<{ title: string; details: string
 };
 
 const BANNER_POOL: Array<string | null> = [
-  '/uploads/bulletin-success.jpg',
-  '/uploads/bulletin-image.jpg',
-  '/uploads/events-conference.jpg',
+  '/images/bulletin-success.jpg',
+  '/images/bulletin-image.jpg',
+  '/images/events-conference.jpeg',
   null,
 ];
 

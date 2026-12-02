@@ -1,13 +1,14 @@
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate, Link, useLocation } from 'react-router-dom';
-import { Calendar, Award, Heart, Loader2, Mail, Phone, MapPin, Briefcase, MessageSquare, FileText, User, NonBinary, Mars, Venus, ClipboardCheck } from 'lucide-react';
+import { Calendar, Award, Heart, Loader2, Mail, Phone, MapPin, Briefcase, MessageSquare, FileText, User, NonBinary, Mars, Venus, Trophy } from 'lucide-react';
 import { ProfileHeader } from '@components/user/ProfileHeader';
-import { api, AchievementIconMap, useProfileRoute, type ProfileData, type UserStatisticsData, type User as UserEntity, type UserConnectionData, type UserAchievementData, type BulletinData, type BulletinCommentData, type EventData, type RSVPData } from '@/app/views/api';
+import { api, AchievementIconMap, useProfileRoute, type ProfileData, type UserStatisticsData, type User as UserEntity, type UserConnectionData, type UserAchievementData, type BulletinData, type BulletinCommentData, type EventData, type RSVPData, type HallOfFameData } from '@/app/views/api';
 import { useAuth } from '@/app/views/auth';
-import { formatCurrency, formatDate } from '@/app/views/formatters';
+import { formatCurrency, formatDate, getDegreeBadgeClass } from '@/app/views/formatters';
 import { NotFound } from '@pages/NotFound';
 import { LazyImage } from '@components/user/LazyImage';
 import { UserDonations } from '@components/user/UserDonations';
+import { UserAccomplishments } from '@components/user/UserAccomplishments';
 
 interface ProfileProps {
     isAdminPreview?: boolean;
@@ -37,12 +38,13 @@ export function Profile({ isAdminPreview: isAdminPreviewProp = false }: ProfileP
     const [bulletins, setBulletins] = useState<BulletinData[]>([]);
     const [comments, setComments] = useState<(BulletinCommentData & { bulletin?: { title?: string } })[]>([]);
     const [events, setEvents] = useState<EventData[]>([]);
+    const [hallOfFameEntries, setHallOfFameEntries] = useState<HallOfFameData[]>([]);
     const [tabPage, setTabPage] = useState(1);
     const [tabHasMore, setTabHasMore] = useState(true);
     const [tabLoadingMore, setTabLoadingMore] = useState(false);
 
     useEffect(() => {
-        if (!effectiveIsOwner && activeTab === 'donations') {
+        if (!effectiveIsOwner && (activeTab === 'donations' || activeTab === 'accomplishments')) {
             setActiveTab('overview');
         }
     }, [effectiveIsOwner, activeTab]);
@@ -53,10 +55,12 @@ export function Profile({ isAdminPreview: isAdminPreviewProp = false }: ProfileP
         if (activeTab === 'bulletins') setBulletins([]);
         else if (activeTab === 'comments') setComments([]);
         else if (activeTab === 'events') setEvents([]);
+        else if (activeTab === 'hall-of-fame') setHallOfFameEntries([]);
         else if (activeTab === 'overview') {
             setBulletins([]);
             setComments([]);
             setEvents([]);
+            setHallOfFameEntries([]);
         }
     }, [activeTab, profileId]);
 
@@ -180,15 +184,27 @@ export function Profile({ isAdminPreview: isAdminPreviewProp = false }: ProfileP
                         const rsvps = Array.isArray(rsvpRes.data) ? rsvpRes.data : (rsvpRes.data?.data || []);
                         if (rsvps.length > 0) {
                             const eventIds = rsvps.map((r: RSVPData) => r.eventId).join(',');
+                            const nowIso = new Date().toISOString();
+                            const eventParams: Record<string, unknown> = {
+                                'id:in': eventIds,
+                                'status.statusName:in': activeTab === 'overview' ? 'Approved' : 'Approved,Concluded',
+                                '_sort': '-eventDate',
+                                '_include': 'location,status'
+                            };
+                            if (activeTab === 'overview') {
+                                eventParams['eventDate:gt'] = nowIso;
+                            }
                             const eventRes = await api.get('/events', {
-                                params: {
-                                    'id:in': eventIds,
-                                    'status.statusName:in': 'Approved,Concluded',
-                                    '_sort': '-eventDate',
-                                    '_include': 'location,status'
-                                }
+                                params: eventParams
                             }).catch(() => ({ data: [] }));
-                            const data = Array.isArray(eventRes.data) ? eventRes.data : (eventRes.data?.data || []);
+                            const rawEvents = Array.isArray(eventRes.data) ? eventRes.data : (eventRes.data?.data || []);
+                            const nowMs = Date.now();
+                            const data = activeTab === 'overview'
+                                ? rawEvents.filter((e: EventData) =>
+                                    new Date(e.eventDate).getTime() > nowMs &&
+                                    e.eventStatus?.statusName !== 'Concluded'
+                                )
+                                : rawEvents;
                             if (tabPage === 1) setEvents(data);
                             else setEvents(prev => {
                                 // Filter out duplicates just in case
@@ -203,13 +219,40 @@ export function Profile({ isAdminPreview: isAdminPreviewProp = false }: ProfileP
                     })
                 );
             }
+            if (activeTab === 'overview' || activeTab === 'hall-of-fame') {
+                promises.push(
+                    api.get(`/users/${profileId}/hall-of-fame`, {
+                        params: {
+                            _page: tabPage,
+                            _per_page: 10,
+                            ...(isAdminPreview ? { preview: 'true' } : {}),
+                        },
+                    })
+                        .catch(() => ({ data: [] }))
+                        .then(res => {
+                            const data = Array.isArray(res.data) ? res.data : (res.data?.data || []);
+                            if (tabPage === 1) setHallOfFameEntries(data);
+                            else setHallOfFameEntries(prev => {
+                                const newIds = new Set(data.map((d: HallOfFameData) => d.id));
+                                const uniquePrev = prev.filter(p => !newIds.has(p.id));
+                                return [...uniquePrev, ...data];
+                            });
+                            if (data.length === 10) currentHasMore = true;
+                        })
+                );
+            }
 
             await Promise.all(promises);
             setTabHasMore(currentHasMore);
             setTabLoadingMore(false);
         };
+        if (activeTab === 'donations' || activeTab === 'accomplishments') {
+            setTabHasMore(false);
+            setTabLoadingMore(false);
+            return;
+        }
         fetchTabContent();
-    }, [profileId, activeTab, tabPage]);
+    }, [profileId, activeTab, tabPage, isAdminPreview]);
 
     const tabObserverTarget = useRef<HTMLDivElement>(null);
 
@@ -254,12 +297,46 @@ export function Profile({ isAdminPreview: isAdminPreviewProp = false }: ProfileP
         isAdminPreview ? `/admin/preview/bulletin/${bulletinId}` : `/bulletin/${bulletinId}`;
     const eventLink = (eventId: string) =>
         isAdminPreview ? `/admin/preview/event/${eventId}` : `/events/${eventId}`;
+    const hallOfFameLink = (hofId: string) =>
+        isAdminPreview ? `/admin/preview/hall-of-fame/${hofId}` : `/hall-of-fame/${hofId}`;
 
     const overviewContent = [
         ...bulletins.map(b => ({ ...b, type: 'bulletin', sortDate: b.bulletinDate })),
         ...comments.map(c => ({ ...c, type: 'comment', sortDate: c.commentDate })),
-        ...(activeTab === 'overview' ? events.map(e => ({ ...e, type: 'event', sortDate: e.eventDate })) : [])
+        ...(activeTab === 'overview' ? events.map(e => ({ ...e, type: 'event', sortDate: e.eventDate })) : []),
+        ...(activeTab === 'overview' ? hallOfFameEntries.map(h => ({ ...h, type: 'hall-of-fame', sortDate: h.createdAt })) : [])
     ].sort((a, b) => new Date(b.sortDate).getTime() - new Date(a.sortDate).getTime());
+
+    const renderHallOfFame = (entry: HallOfFameData) => {
+        const degreeLabel = entry.degree?.degreeAbbr || 'SEA';
+        return (
+            <div key={`hof-${entry.id}`} className="bg-white p-4 rounded-lg shadow-sm border border-amber-100 mb-4 last:mb-0 hover:shadow-md transition-shadow">
+                <Link to={hallOfFameLink(entry.id)}>
+                    <div className="flex items-center justify-between gap-2 text-sm text-gray-500 mb-3 flex-wrap">
+                        <div className="flex items-center gap-2">
+                            <Trophy className="w-4 h-4 text-brand-primary shrink-0" />
+                            <span>Featured in Hall of Fame • {formatDate(entry.createdAt, 'short')}</span>
+                        </div>
+                        <span className={`px-2 py-0.5 rounded-md border text-xs font-semibold ${getDegreeBadgeClass(degreeLabel)}`}>
+                            {degreeLabel}
+                        </span>
+                    </div>
+                    {entry.bannerImage && (
+                        <div className="w-full h-48 mb-3 rounded-md overflow-hidden bg-gray-100">
+                            <LazyImage
+                                src={entry.bannerImage}
+                                alt={entry.title}
+                                className="w-full h-full object-cover"
+                            />
+                        </div>
+                    )}
+                    <h4 className="font-bold text-lg text-brand-primary">{entry.title}</h4>
+                    <p className="text-gray-700 text-sm line-clamp-2 mt-1">{entry.content}</p>
+                    <p className="text-sm text-brand-accent font-medium mt-2 inline-block">Read feature</p>
+                </Link>
+            </div>
+        );
+    };
 
     const renderBulletin = (b: BulletinData) => (
         <div key={`bulletin-${b.id}`} className="bg-white p-4 rounded-lg shadow-sm border border-gray-100 mb-4 last:mb-0 hover:shadow-md transition-shadow">
@@ -530,29 +607,6 @@ export function Profile({ isAdminPreview: isAdminPreviewProp = false }: ProfileP
                                 {achievements.length === 0 && <p className="text-sm text-gray-500">No achievements yet.</p>}
                             </div>
 
-                            {effectiveIsOwner && (
-                                <div className="bg-white rounded-lg shadow-sm p-5 border border-amber-200/80">
-                                    <div className="flex items-start justify-between gap-3 mb-3">
-                                        <div>
-                                            <h3 className="font-bold text-lg text-gray-900">Self-Reported Accomplishments</h3>
-                                            <p className="text-xs text-gray-500 mt-0.5">
-                                                Submit board exam results, degrees, grants, or awards for verification.
-                                            </p>
-                                        </div>
-                                        <div className="p-2 rounded-lg bg-brand-primary/10 text-brand-primary shrink-0">
-                                            <ClipboardCheck className="w-5 h-5" />
-                                        </div>
-                                    </div>
-                                    <Link
-                                        to="/accomplishments"
-                                        className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-brand-primary hover:bg-brand-primary-hover text-white font-semibold text-sm transition-colors shadow-xs"
-                                    >
-                                        <ClipboardCheck className="w-4 h-4" />
-                                        Submit &amp; Manage Accomplishments
-                                    </Link>
-                                </div>
-                            )}
-
                             {(statsData?.donatedAmount ?? 0) > 0 && (
                                 <div className="relative overflow-hidden grid grid-cols-4 items-center gap-4 bg-gradient-to-br from-white to-gray-50/50 rounded-2xl p-6 shadow-sm border border-white transition-all hover:shadow-[0_8px_30px_rgb(0,0,0,0.08)]">
                                     {/* Subtle decorative background element */}
@@ -592,6 +646,7 @@ export function Profile({ isAdminPreview: isAdminPreviewProp = false }: ProfileP
                                                 if (item.type === 'bulletin') return renderBulletin(item as unknown as BulletinData);
                                                 if (item.type === 'comment') return renderComment(item as unknown as (BulletinCommentData & { bulletin?: { title?: string } }));
                                                 if (item.type === 'event') return renderEventOverview(item as unknown as EventData);
+                                                if (item.type === 'hall-of-fame') return renderHallOfFame(item as unknown as HallOfFameData);
                                                 return null;
                                             })}
                                         </div>
@@ -620,6 +675,20 @@ export function Profile({ isAdminPreview: isAdminPreviewProp = false }: ProfileP
                                             {events.map(renderEvent)}
                                         </div>
                                     )}
+                                    {activeTab === 'hall-of-fame' && (
+                                        <div className="space-y-0">
+                                            {hallOfFameEntries.length === 0 && (
+                                                <div className="bg-white p-8 text-center rounded-lg border border-gray-100 text-gray-500">
+                                                    <Trophy className="w-8 h-8 text-gray-300 mx-auto mb-3" />
+                                                    <p>No Hall of Fame features yet.</p>
+                                                </div>
+                                            )}
+                                            {hallOfFameEntries.map(renderHallOfFame)}
+                                        </div>
+                                    )}
+                                    {activeTab === 'accomplishments' && effectiveIsOwner && (
+                                        <UserAccomplishments />
+                                    )}
                                     {activeTab === 'donations' && effectiveIsOwner && (
                                         <UserDonations
                                             userId={profileId}
@@ -628,7 +697,7 @@ export function Profile({ isAdminPreview: isAdminPreviewProp = false }: ProfileP
                                             }}
                                         />
                                     )}
-                                    {activeTab !== 'donations' && (
+                                    {activeTab !== 'donations' && activeTab !== 'accomplishments' && (
                                         <div ref={tabObserverTarget} className="py-4 mt-4 w-full flex justify-center">
                                             {tabLoadingMore && <Loader2 className="w-6 h-6 animate-spin text-brand-primary" />}
                                         </div>
