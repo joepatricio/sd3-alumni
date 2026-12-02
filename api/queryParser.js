@@ -275,14 +275,20 @@ export function parseWhere(query, modelName) {
         return where;
     }
 
-    export function parseSort(sortQuery) {
+    export function parseSort(sortQuery, orderQuery) {
         if (!sortQuery) return undefined;
 
         const fields = typeof sortQuery === 'string' ? sortQuery.split(',') : (Array.isArray(sortQuery) ? sortQuery : [sortQuery]);
+        const orders = typeof orderQuery === 'string'
+            ? orderQuery.split(',').map((o) => o.trim().toLowerCase())
+            : (Array.isArray(orderQuery) ? orderQuery.map((o) => String(o).trim().toLowerCase()) : []);
+        const defaultOrder = orders.length === 1 && (orders[0] === 'asc' || orders[0] === 'desc') ? orders[0] : 'asc';
         const parsed = [];
-        for (const field of fields) {
+        for (let idx = 0; idx < fields.length; idx++) {
+            const field = fields[idx];
             if (typeof field !== 'string') continue;
-            let direction = 'asc';
+            const positionalOrder = orders[idx];
+            let direction = (positionalOrder === 'asc' || positionalOrder === 'desc') ? positionalOrder : defaultOrder;
             let key = field.trim();
             if (!key) continue;
             if (key.startsWith('-')) {

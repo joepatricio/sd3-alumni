@@ -452,9 +452,16 @@ const authenticateToken = (req, res, next) => {
 };
 
 const authenticateAdminToken = (req, res, next) => {
-    const authHeader = req.headers['authorization'];
-    let token = authHeader && authHeader.split(' ')[1];
-    if (!token || token === 'null' || token === 'undefined') {
+    const rawAuthHeader = typeof req.headers['authorization'] === 'string'
+        ? req.headers['authorization'].trim()
+        : '';
+    let token;
+    if (rawAuthHeader) {
+        if (!/^Bearer(?:\s|$)/i.test(rawAuthHeader)) {
+            return res.status(401).json({ error: 'Unauthorized: Invalid Authorization header format' });
+        }
+        token = rawAuthHeader.slice(6).trim();
+    } else {
         token = req.cookies?.adminToken;
     }
     if (!token || token === 'null' || token === 'undefined') {
@@ -2620,10 +2627,30 @@ async function awardHallOfFameAchievement(tx, accomplishmentId, hallOfFameId = n
         }
     });
     if (!hofAchievement) {
-        hofAchievement = await tx.achievement.create({
-            data: { ...HALL_OF_FAME_ACHIEVEMENT_SPEC }
-        });
-        achievementCreated = true;
+        try {
+            hofAchievement = await tx.achievement.create({
+                data: { ...HALL_OF_FAME_ACHIEVEMENT_SPEC }
+            });
+            achievementCreated = true;
+        } catch (err) {
+            if (err?.code === 'P2002') {
+                hofAchievement = await tx.achievement.findFirst({
+                    where: {
+                        achievementCategory: HALL_OF_FAME_ACHIEVEMENT_SPEC.achievementCategory,
+                        achievementTier: HALL_OF_FAME_ACHIEVEMENT_SPEC.achievementTier,
+                    }
+                });
+                if (!hofAchievement) {
+                    const { id: _unusedId, ...specWithoutId } = HALL_OF_FAME_ACHIEVEMENT_SPEC;
+                    hofAchievement = await tx.achievement.create({
+                        data: specWithoutId
+                    });
+                    achievementCreated = true;
+                }
+            } else {
+                throw err;
+            }
+        }
     }
 
     const existing = await tx.userAchievement.findUnique({
@@ -2655,15 +2682,14 @@ async function awardHallOfFameAchievement(tx, accomplishmentId, hallOfFameId = n
         throw err;
     }
 
-    const userStats = await tx.userStatistic.findUnique({
-        where: { userId: accomplishment.userId }
+    await tx.userStatistic.upsert({
+        where: { userId: accomplishment.userId },
+        update: { achievements: { increment: 1 } },
+        create: {
+            userId: accomplishment.userId,
+            achievements: 1,
+        }
     });
-    if (userStats) {
-        await tx.userStatistic.update({
-            where: { userId: accomplishment.userId },
-            data: { achievements: { increment: 1 } }
-        });
-    }
 
     const link = hallOfFameId ? `/hall-of-fame/${hallOfFameId}` : '/achievements';
     await createNotification(
@@ -2676,8 +2702,69 @@ async function awardHallOfFameAchievement(tx, accomplishmentId, hallOfFameId = n
     return { awarded: true, achievementCreated };
 }
 
+function extractHallOfFameStatusInput(body) {
+    if (!body || typeof body !== 'object') {
+        return { provided: false, value: null };
+    }
+    const keys = ['contentStatusId', 'status', 'statusName'];
+    let provided = false;
+    let firstNonEmpty = null;
+
+    for (const key of keys) {
+        if (!Object.prototype.hasOwnProperty.call(body, key)) continue;
+        const val = body[key];
+        if (val === undefined) continue;
+        provided = true;
+        if (val === null) continue;
+        if (typeof val !== 'string') {
+            throw new HallOfFameHttpError(400, 'Content status must be a string.');
+        }
+        const trimmed = val.trim();
+        if (trimmed.length > 0 && firstNonEmpty === null) {
+            firstNonEmpty = trimmed;
+        }
+    }
+
+    return { provided, value: firstNonEmpty };
+}
+
+function validateHallOfFameBannerImage(rawBanner) {
+    if (rawBanner === undefined || rawBanner === null) {
+        return null;
+    }
+    if (typeof rawBanner !== 'string') {
+        throw new HallOfFameHttpError(400, 'bannerImage must be a string or null.');
+    }
+    const trimmed = rawBanner.trim();
+    if (trimmed.length === 0) {
+        return null;
+    }
+    if (trimmed.length > 2048 || /[\u0000-\u001F\u007F"'<>\\]/.test(trimmed)) {
+        throw new HallOfFameHttpError(400, 'Invalid bannerImage URL or path.');
+    }
+    if (trimmed.startsWith('/')) {
+        if (trimmed.startsWith('//') || trimmed.includes('..') || !/^\/(?:uploads|images)\//i.test(trimmed)) {
+            throw new HallOfFameHttpError(400, 'Relative bannerImage paths must start with /uploads/ or /images/ without traversal.');
+        }
+        return trimmed;
+    }
+    try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            throw new HallOfFameHttpError(400, 'bannerImage URL must use http://, https://, or a /uploads/ or /images/ path.');
+        }
+        return trimmed;
+    } catch (err) {
+        if (err instanceof HallOfFameHttpError) throw err;
+        throw new HallOfFameHttpError(400, 'Invalid bannerImage URL or path.');
+    }
+}
+
 async function resolveContentStatusInput(tx, statusInput) {
-    const trimmed = String(statusInput).trim();
+    if (typeof statusInput !== 'string') {
+        throw new HallOfFameHttpError(400, 'Invalid content status specified.');
+    }
+    const trimmed = statusInput.trim();
     if (!trimmed) {
         throw new HallOfFameHttpError(400, 'Invalid content status specified.');
     }
@@ -2734,12 +2821,21 @@ async function resolveHallOfFamePayload(tx, body, { isUpdate }) {
             if (!isUpdate) {
                 data.readTimeMinutes = 3;
             }
-        } else {
-            const parsedReadTime = Number(body.readTimeMinutes);
-            if (!Number.isInteger(parsedReadTime) || parsedReadTime < 1 || parsedReadTime > 60) {
-                throw new HallOfFameHttpError(400, 'readTimeMinutes must be a whole number between 1 and 60.');
+        } else if (typeof body.readTimeMinutes === 'number' || typeof body.readTimeMinutes === 'string') {
+            const rawReadTime = typeof body.readTimeMinutes === 'string' ? body.readTimeMinutes.trim() : body.readTimeMinutes;
+            if (rawReadTime === '') {
+                if (!isUpdate) {
+                    data.readTimeMinutes = 3;
+                }
+            } else {
+                const parsedReadTime = Number(rawReadTime);
+                if (!Number.isInteger(parsedReadTime) || parsedReadTime < 1 || parsedReadTime > 60) {
+                    throw new HallOfFameHttpError(400, 'readTimeMinutes must be a whole number between 1 and 60.');
+                }
+                data.readTimeMinutes = parsedReadTime;
             }
-            data.readTimeMinutes = parsedReadTime;
+        } else {
+            throw new HallOfFameHttpError(400, 'readTimeMinutes must be a whole number between 1 and 60.');
         }
     }
 
@@ -2766,15 +2862,7 @@ async function resolveHallOfFamePayload(tx, body, { isUpdate }) {
 
     // Optional Banner Image
     if (!isUpdate || Object.prototype.hasOwnProperty.call(body, 'bannerImage')) {
-        const rawBanner = body.bannerImage;
-        if (rawBanner === undefined || rawBanner === null) {
-            data.bannerImage = null;
-        } else if (typeof rawBanner === 'string') {
-            const trimmedBanner = rawBanner.trim();
-            data.bannerImage = trimmedBanner.length > 0 ? trimmedBanner : null;
-        } else {
-            throw new HallOfFameHttpError(400, 'bannerImage must be a string or null.');
-        }
+        data.bannerImage = validateHallOfFameBannerImage(body.bannerImage);
     }
 
     // Optional Admin Notes
@@ -2794,10 +2882,12 @@ async function resolveHallOfFamePayload(tx, body, { isUpdate }) {
     }
 
     // Content Status (contentStatusId / status / statusName)
-    const statusInput = body.contentStatusId ?? body.status ?? body.statusName;
-    if (statusInput !== undefined && statusInput !== null && String(statusInput).trim() !== '') {
-        resolvedStatusRecord = await resolveContentStatusInput(tx, statusInput);
+    const statusField = extractHallOfFameStatusInput(body);
+    if (statusField.value !== null) {
+        resolvedStatusRecord = await resolveContentStatusInput(tx, statusField.value);
         data.contentStatusId = resolvedStatusRecord.id;
+    } else if (statusField.provided) {
+        throw new HallOfFameHttpError(400, 'Invalid content status specified.');
     } else if (!isUpdate) {
         resolvedStatusRecord = await resolveContentStatusInput(tx, 'Pending');
         data.contentStatusId = resolvedStatusRecord.id;
@@ -2844,9 +2934,8 @@ app.get('/api/admin/accomplishments/consented', authenticateAdminToken, async (r
             return res.status(400).json({ error: 'Invalid pagination parameter: _limit must be a positive integer' });
         }
 
-        const rawSearch = typeof req.query.search === 'string'
-            ? req.query.search
-            : (typeof req.query.q === 'string' ? req.query.q : '');
+        const extractFirstString = (v) => (typeof v === 'string' ? v : (Array.isArray(v) && typeof v[0] === 'string' ? v[0] : ''));
+        const rawSearch = extractFirstString(req.query.search) || extractFirstString(req.query.q);
         const trimmedSearch = rawSearch.trim();
 
         const baseConsentWhere = {
@@ -2945,7 +3034,7 @@ app.get('/api/admin/hall-of-fame', authenticateAdminToken, async (req, res) => {
         delete parseQuery.searchContent;
 
         const where = parseWhere(parseQuery, 'hallOfFame');
-        const explicitOrderBy = normalizeAdminHallOfFameOrderBy(parseSort(req.query._sort));
+        const explicitOrderBy = normalizeAdminHallOfFameOrderBy(parseSort(req.query._sort, req.query._order));
         const isPaginated = page !== undefined && perPage !== undefined;
 
         const rawSearchContent = typeof req.query.searchContent === 'string'
@@ -2961,7 +3050,7 @@ app.get('/api/admin/hall-of-fame', authenticateAdminToken, async (req, res) => {
 
             await ensureHallOfFameFtsReady();
             const ftsRows = await basePrisma.$queryRawUnsafe(
-                'SELECT id, bm25(HallOfFameFts) AS score FROM HallOfFameFts WHERE HallOfFameFts MATCH ? ORDER BY score ASC',
+                'SELECT id, bm25(HallOfFameFts) AS score FROM HallOfFameFts WHERE HallOfFameFts MATCH ? ORDER BY score ASC, rowid DESC',
                 ftsMatchQuery
             );
 
@@ -2970,11 +3059,15 @@ app.get('/api/admin/hall-of-fame', authenticateAdminToken, async (req, res) => {
             }
 
             const rankedIds = ftsRows.map((row) => String(row.id));
-            const combinedWhere = Object.keys(where).length > 0
-                ? { AND: [where, { id: { in: rankedIds } }] }
-                : { id: { in: rankedIds } };
+            const SQLITE_IN_CHUNK_SIZE = 500;
+            const buildCombinedWhere = (idSubset) => (
+                Object.keys(where).length > 0
+                    ? { AND: [where, { id: { in: idSubset } }] }
+                    : { id: { in: idSubset } }
+            );
 
-            if (explicitOrderBy) {
+            if (explicitOrderBy && rankedIds.length <= SQLITE_IN_CHUNK_SIZE) {
+                const combinedWhere = buildCombinedWhere(rankedIds);
                 if (isPaginated) {
                     const skip = (page - 1) * perPage;
                     const [items, totalItems] = await Promise.all([
@@ -3001,15 +3094,40 @@ app.get('/api/admin/hall-of-fame', authenticateAdminToken, async (req, res) => {
                 return res.json(buildAdminHallOfFameListPayload(items, totalItems, { page, perPage }));
             }
 
+            // Collect matched IDs in safe SQLite bind-parameter chunks
+            const matchedIdSet = new Set();
+            for (let i = 0; i < rankedIds.length; i += SQLITE_IN_CHUNK_SIZE) {
+                const chunk = rankedIds.slice(i, i + SQLITE_IN_CHUNK_SIZE);
+                const chunkRows = await prisma.hallOfFame.findMany({
+                    where: buildCombinedWhere(chunk),
+                    select: { id: true }
+                });
+                for (const row of chunkRows) {
+                    matchedIdSet.add(row.id);
+                }
+            }
+
+            if (explicitOrderBy) {
+                const filteredIds = Array.from(matchedIdSet);
+                if (filteredIds.length === 0) {
+                    return res.json(buildAdminHallOfFameListPayload([], 0, { page, perPage }));
+                }
+                // Re-query ordered if filtered subset fits in a single IN clause; otherwise sort via chunked hydration
+                if (filteredIds.length <= SQLITE_IN_CHUNK_SIZE) {
+                    const filteredWhere = { id: { in: filteredIds } };
+                    const totalItems = filteredIds.length;
+                    const items = await prisma.hallOfFame.findMany({
+                        where: filteredWhere,
+                        orderBy: explicitOrderBy,
+                        ...(isPaginated ? { skip: (page - 1) * perPage, take: perPage } : (perPage !== undefined ? { take: perPage } : {})),
+                        include: adminHallOfFameInclude
+                    });
+                    return res.json(buildAdminHallOfFameListPayload(items, totalItems, { page, perPage }));
+                }
+            }
+
             // Preserve BM25 relevance order when no explicit column sort overrides it
-            const rankIndex = new Map(rankedIds.map((id, idx) => [id, idx]));
-            const matchingIdRows = await prisma.hallOfFame.findMany({
-                where: combinedWhere,
-                select: { id: true }
-            });
-            const orderedMatchedIds = matchingIdRows
-                .map((row) => row.id)
-                .sort((a, b) => (rankIndex.get(a) ?? Number.MAX_SAFE_INTEGER) - (rankIndex.get(b) ?? Number.MAX_SAFE_INTEGER));
+            const orderedMatchedIds = rankedIds.filter((id) => matchedIdSet.has(id));
 
             const totalItems = orderedMatchedIds.length;
             let pageIds;
@@ -3026,11 +3144,17 @@ app.get('/api/admin/hall-of-fame', authenticateAdminToken, async (req, res) => {
                 return res.json(buildAdminHallOfFameListPayload([], totalItems, { page, perPage }));
             }
 
-            const hydrated = await prisma.hallOfFame.findMany({
-                where: { id: { in: pageIds } },
-                include: adminHallOfFameInclude
-            });
-            const hydratedById = new Map(hydrated.map((entry) => [entry.id, entry]));
+            const hydratedById = new Map();
+            for (let i = 0; i < pageIds.length; i += SQLITE_IN_CHUNK_SIZE) {
+                const chunk = pageIds.slice(i, i + SQLITE_IN_CHUNK_SIZE);
+                const hydrated = await prisma.hallOfFame.findMany({
+                    where: { id: { in: chunk } },
+                    include: adminHallOfFameInclude
+                });
+                for (const entry of hydrated) {
+                    hydratedById.set(entry.id, entry);
+                }
+            }
             const orderedItems = pageIds.map((id) => hydratedById.get(id)).filter(Boolean);
 
             return res.json(buildAdminHallOfFameListPayload(orderedItems, totalItems, { page, perPage }));
@@ -3191,10 +3315,11 @@ const handleAdminUpdateHallOfFameStatus = async (req, res) => {
     res.set('Cache-Control', 'private, no-store');
     try {
         const { id } = req.params;
-        const { status, statusName, contentStatusId, adminNotes } = req.body || {};
-        const statusInput = contentStatusId ?? status ?? statusName;
+        const { adminNotes } = req.body || {};
+        const statusField = extractHallOfFameStatusInput(req.body);
+        const statusInput = statusField.value;
 
-        if (!statusInput || !String(statusInput).trim()) {
+        if (!statusInput) {
             return res.status(400).json({ error: 'Target content status is required.' });
         }
         if (adminNotes !== undefined && adminNotes !== null && typeof adminNotes !== 'string') {

@@ -703,4 +703,136 @@ test('Milestone 4 Admin Hall of Fame APIs: auth, CRUD, consent guard, FTS5 BM25 
         assert.equal(afterDeleteFts.status, 200);
         assert.equal((await afterDeleteFts.json()).items, 0, 'FTS5 AFTER DELETE trigger should remove deleted entry immediately');
     });
+
+    await t.test('8. Hardening regressions: auth precedence, status coalescing, readTimeMinutes/bannerImage validation, _order & concurrent award upsert', async () => {
+        // 8a. Authorization header precedence: malformed/empty Authorization must NOT fall back to adminToken cookie
+        for (const badAuthHeader of ['Bearer ', 'Bearer null', 'Bearer undefined', 'Basic dGVzdDp0ZXN0']) {
+            const authPrecRes = await fetch(`${env.apiUrl}/api/admin/hall-of-fame`, {
+                headers: {
+                    Authorization: badAuthHeader,
+                    Cookie: `adminToken=${adminToken}`,
+                },
+            });
+            assert.equal(
+                authPrecRes.status,
+                401,
+                `Malformed header "${badAuthHeader}" with adminToken cookie must return 401 (never fall back to cookie)`
+            );
+        }
+
+        // 8b. Empty contentStatusId must not shadow valid status; explicit empty/null/non-string status must return 400
+        const coalescePost = await fetch(`${env.apiUrl}/api/admin/hall-of-fame`, {
+            method: 'POST',
+            headers: adminHeaders,
+            body: JSON.stringify({
+                title: 'Status Coalescing Verification',
+                content: 'Testing that empty contentStatusId does not shadow status Approved.',
+                contentStatusId: '',
+                status: 'Approved',
+                readTimeMinutes: '4',
+                bannerImage: '/uploads/hof-valid-banner.png',
+            }),
+        });
+        assert.equal(coalescePost.status, 201);
+        const coalesceCreated = await coalescePost.json();
+        assert.equal(coalesceCreated.status.statusName, 'Approved');
+        assert.equal(coalesceCreated.readTimeMinutes, 4);
+        assert.equal(coalesceCreated.bannerImage, '/uploads/hof-valid-banner.png');
+
+        const coalesceStatusPatch = await fetch(`${env.apiUrl}/api/admin/hall-of-fame/${coalesceCreated.id}/status`, {
+            method: 'PATCH',
+            headers: adminHeaders,
+            body: JSON.stringify({ contentStatusId: '', status: 'Pending' }),
+        });
+        assert.equal(coalesceStatusPatch.status, 200);
+        assert.equal((await coalesceStatusPatch.json()).status.statusName, 'Pending');
+
+        for (const badStatusBody of [{ status: '' }, { status: null }, { contentStatusId: '   ' }, { status: 123 }]) {
+            const badPatch = await fetch(`${env.apiUrl}/api/admin/hall-of-fame/${coalesceCreated.id}`, {
+                method: 'PATCH',
+                headers: adminHeaders,
+                body: JSON.stringify(badStatusBody),
+            });
+            assert.equal(badPatch.status, 400, `PATCH /:id with ${JSON.stringify(badStatusBody)} must return 400`);
+        }
+
+        // 8c. Reject boolean/array readTimeMinutes and unsafe bannerImage URLs (XSS/path traversal)
+        for (const badReadTime of [true, false, [3], { value: 3 }]) {
+            const badRtRes = await fetch(`${env.apiUrl}/api/admin/hall-of-fame`, {
+                method: 'POST',
+                headers: adminHeaders,
+                body: JSON.stringify({ title: 'Bad RT', content: 'Body', readTimeMinutes: badReadTime }),
+            });
+            assert.equal(badRtRes.status, 400, `readTimeMinutes=${JSON.stringify(badReadTime)} must return 400`);
+        }
+
+        for (const badBanner of [
+            'javascript:alert(1)',
+            'data:text/html,<script>alert(1)</script>',
+            '//evil.example/banner.png',
+            '/uploads/../etc/passwd',
+            '/private/secret.png',
+        ]) {
+            const badBannerRes = await fetch(`${env.apiUrl}/api/admin/hall-of-fame`, {
+                method: 'POST',
+                headers: adminHeaders,
+                body: JSON.stringify({ title: 'Bad Banner', content: 'Body', bannerImage: badBanner }),
+            });
+            assert.equal(badBannerRes.status, 400, `Unsafe bannerImage "${badBanner}" must return 400`);
+        }
+
+        // 8d. _sort=title&_order=desc sorts descending
+        const descOrderRes = await fetch(`${env.apiUrl}/api/admin/hall-of-fame?_sort=title&_order=desc`, {
+            headers: adminGetHeaders,
+        });
+        assert.equal(descOrderRes.status, 200);
+        const descRows = await descOrderRes.json();
+        assert.ok(descRows.length >= 2);
+        const descTitles = descRows.map((r) => r.title);
+        const expectedDesc = [...descTitles].sort((a, b) => b.localeCompare(a));
+        assert.deepEqual(descTitles, expectedDesc, '_sort=title&_order=desc should return descending order');
+
+        // 8e. Concurrent parallel Approved POSTs for a user lacking UserStatistic row create strictly 1 UserAchievement & upsert UserStatistic
+        assertNotRepoDb(env.tempDbPath);
+        const db = new Database(env.tempDbPath);
+        try {
+            db.prepare('DELETE FROM UserAchievement WHERE userId = ?').run(users[2].id);
+            db.prepare('DELETE FROM UserStatistic WHERE userId = ?').run(users[2].id);
+        } finally {
+            db.close();
+        }
+
+        const concurrentResponses = await Promise.all([1, 2, 3].map((idx) =>
+            fetch(`${env.apiUrl}/api/admin/hall-of-fame`, {
+                method: 'POST',
+                headers: adminHeaders,
+                body: JSON.stringify({
+                    title: `Concurrent Upsert Feature ${idx}`,
+                    content: `Concurrent Hall of Fame approval payload ${idx}`,
+                    status: 'Approved',
+                    accomplishmentId: fixtures.accUserThreeFullNameId,
+                }),
+            })
+        ));
+        for (const r of concurrentResponses) {
+            assert.equal(r.status, 201, 'Every concurrent Approved POST must succeed without 500');
+        }
+
+        const [u2AchsRes, u2StatsRes] = await Promise.all([
+            fetch(`${env.apiUrl}/api/userAchievements?userId=${encodeURIComponent(users[2].id)}`),
+            fetch(`${env.apiUrl}/api/userStatistics?userId=${encodeURIComponent(users[2].id)}`),
+        ]);
+        const u2Achs = await u2AchsRes.json();
+        const u2Stats = await u2StatsRes.json();
+        assert.equal(
+            u2Achs.filter((a) => a.achievement?.achievementCategory === 10002).length,
+            1,
+            'Concurrent approvals must create strictly 1 Hall of Fame UserAchievement'
+        );
+        assert.equal(
+            u2Stats[0]?.achievements,
+            1,
+            'Missing UserStatistic row must be upserted with achievements = 1'
+        );
+    });
 });

@@ -29,6 +29,16 @@ test('parseSort', async (t) => {
             assert.equal(parseSort('-'), undefined);
             assert.deepEqual(parseSort(['-created_at', { evil: 'asc' }, '']), [{ createdAt: 'desc' }]);
         });
+
+        await t.test('supports optional _order parameter alongside _sort', () => {
+            assert.deepEqual(parseSort('title', 'desc'), [{ title: 'desc' }]);
+            assert.deepEqual(parseSort('title', 'DESC'), [{ title: 'desc' }]);
+            assert.deepEqual(parseSort('status.status_name,created_at', 'asc,desc'), [
+                { status: { statusName: 'asc' } },
+                { createdAt: 'desc' }
+            ]);
+            assert.deepEqual(parseSort('-title', 'asc'), [{ title: 'desc' }]);
+        });
     });
 
     test('parseWhere', async (t) => {
