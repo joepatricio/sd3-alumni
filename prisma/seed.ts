@@ -189,6 +189,20 @@ interface DbRawSchema {
     attachmentMimeType?: string | null;
     attachmentSize?: number | null;
   }>;
+  hallOfFame?: Array<{
+    id?: string;
+    adminId?: string | null;
+    adminNotes?: string | null;
+    accomplishmentId?: string | null;
+    contentStatusId: string;
+    degreeId?: string | null;
+    createdAt?: string;
+    reviewDate?: string | null;
+    title: string;
+    readTimeMinutes?: number;
+    content: string;
+    bannerImage?: string | null;
+  }>;
 }
 
 function assignIds<T extends { id?: string }>(
@@ -237,7 +251,7 @@ function withCanonicalAchievements(achievements: NonNullable<DbRawSchema['achiev
 }
 
 async function main() {
-  const dbPath = path.resolve('db.json');
+  const dbPath = path.resolve(process.env.SEED_DB_JSON || 'db.json');
   const rawData = fs.readFileSync(dbPath, 'utf8');
   const db: DbRawSchema = JSON.parse(rawData);
 
@@ -246,7 +260,9 @@ async function main() {
     (db.users?.length ?? 0) > 0 ||
     (db.admins?.length ?? 0) > 0 ||
     (db.bulletins?.length ?? 0) > 0 ||
-    (db.events?.length ?? 0) > 0;
+    (db.events?.length ?? 0) > 0 ||
+    (db.accomplishments?.length ?? 0) > 0 ||
+    (db.hallOfFame?.length ?? 0) > 0;
   const existingUserCount = await prisma.user.count();
   const existingAdminCount = await prisma.admin.count();
   const preserveExistingData =
@@ -461,7 +477,10 @@ async function main() {
 
   const degrees = assignIds(
     (db.degrees || []).map(d => ({ ...d })),
-    [(db.profiles || []) as unknown as Record<string, unknown>[]],
+    [
+      (db.profiles || []) as unknown as Record<string, unknown>[],
+      (db.hallOfFame || []) as unknown as Record<string, unknown>[],
+    ],
     'degreeId'
   );
   for (const degree of degrees) {
@@ -504,7 +523,10 @@ async function main() {
 
   const contentStatuses = assignIds(
     (db.contentStatuses || []).map(cs => ({ ...cs })),
-    [(db.bulletins || []) as unknown as Record<string, unknown>[]],
+    [
+      (db.bulletins || []) as unknown as Record<string, unknown>[],
+      (db.hallOfFame || []) as unknown as Record<string, unknown>[],
+    ],
     'contentStatusId'
   );
   for (const contentStatus of contentStatuses) {
@@ -960,6 +982,26 @@ async function main() {
         attachmentOriginalName: rest.attachmentOriginalName ?? null,
         attachmentMimeType: rest.attachmentMimeType ?? null,
         attachmentSize: rest.attachmentSize ?? null,
+      },
+    });
+  }
+
+  for (const hof of db.hallOfFame || []) {
+    const { createdAt, reviewDate, adminId, ...rest } = hof;
+    await prisma.hallOfFame.create({
+      data: {
+        ...(rest.id ? { id: rest.id } : {}),
+        adminId: adminId ? (adminIdMap[adminId] || adminId) : null,
+        adminNotes: rest.adminNotes ?? null,
+        accomplishmentId: rest.accomplishmentId ?? null,
+        contentStatusId: rest.contentStatusId,
+        degreeId: rest.degreeId ?? null,
+        createdAt: createdAt ? new Date(createdAt) : new Date(),
+        reviewDate: reviewDate ? new Date(reviewDate) : null,
+        title: rest.title,
+        readTimeMinutes: rest.readTimeMinutes ?? 3,
+        content: rest.content,
+        bannerImage: rest.bannerImage ?? null,
       },
     });
   }

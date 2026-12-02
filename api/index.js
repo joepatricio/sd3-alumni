@@ -1131,6 +1131,53 @@ const ACCOMPLISHMENT_ALLOWED_MIME_EXT = {
     'image/webp': ['.webp']
 };
 
+const hasValidAccomplishmentMagicBytes = (filePath, mimeType) => {
+    const mime = String(mimeType || '').toLowerCase();
+    let fd;
+    try {
+        fd = fs.openSync(filePath, 'r');
+        const buf = Buffer.alloc(12);
+        const bytesRead = fs.readSync(fd, buf, 0, 12, 0);
+        if (mime === 'application/pdf') {
+            return bytesRead >= 5 && buf.subarray(0, 5).toString('ascii') === '%PDF-';
+        }
+        if (mime === 'image/jpeg') {
+            return bytesRead >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+        }
+        if (mime === 'image/png') {
+            return (
+                bytesRead >= 8 &&
+                buf[0] === 0x89 &&
+                buf[1] === 0x50 &&
+                buf[2] === 0x4e &&
+                buf[3] === 0x47 &&
+                buf[4] === 0x0d &&
+                buf[5] === 0x0a &&
+                buf[6] === 0x1a &&
+                buf[7] === 0x0a
+            );
+        }
+        if (mime === 'image/webp') {
+            return (
+                bytesRead >= 12 &&
+                buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+                buf.subarray(8, 12).toString('ascii') === 'WEBP'
+            );
+        }
+        return false;
+    } catch {
+        return false;
+    } finally {
+        if (fd !== undefined) {
+            try {
+                fs.closeSync(fd);
+            } catch {
+                // ignore close error
+            }
+        }
+    }
+};
+
 const ACCOMPLISHMENT_RESTRICTED_STATUSES = new Set(['Suspended', 'Banned', 'Pending', 'Deactivated']);
 const ACCOMPLISHMENT_PUBLICATION_CONSENTS = new Set(['full_name', 'general_terms', 'internal_only']);
 
@@ -1267,6 +1314,16 @@ app.post(
                 if (req.files?.[`attachment_${i}`]?.length > 0) {
                     cleanupUploadedFiles(req.files);
                     return res.status(400).json({ error: `Unexpected attachment at slot attachment_${i}` });
+                }
+            }
+
+            // Validate magic bytes of all uploaded files to block spoofed Content-Type/extension payloads
+            for (const uploadedFile of Object.values(req.files || {}).flat()) {
+                if (uploadedFile?.path && !hasValidAccomplishmentMagicBytes(uploadedFile.path, uploadedFile.mimetype)) {
+                    cleanupUploadedFiles(req.files);
+                    return res.status(400).json({
+                        error: 'Invalid file content: file signature does not match the declared file type (PDF, JPG, PNG, or WEBP).'
+                    });
                 }
             }
 
@@ -1515,15 +1572,22 @@ app.delete('/api/accomplishments/:id', authenticateToken, async (req, res) => {
 
 app.get('/api/accomplishments/:id/attachment', async (req, res) => {
     try {
-        const authHeader = req.headers['authorization'];
-        const rawBearer = authHeader && authHeader.split(' ')[1];
-        const bearerToken = rawBearer && rawBearer !== 'null' && rawBearer !== 'undefined' ? rawBearer : null;
+        const rawAuthHeader = typeof req.headers['authorization'] === 'string'
+            ? req.headers['authorization'].trim()
+            : '';
 
         let bearerActor = null;
         let cookieAdminActor = null;
         let cookieUserActor = null;
 
-        if (bearerToken) {
+        if (rawAuthHeader) {
+            if (!/^Bearer(?:\s|$)/i.test(rawAuthHeader)) {
+                return res.status(401).json({ error: 'Unauthorized: Invalid Authorization header format' });
+            }
+            const bearerToken = rawAuthHeader.slice(6).trim();
+            if (!bearerToken || bearerToken === 'null' || bearerToken === 'undefined') {
+                return res.status(401).json({ error: 'Unauthorized: Invalid authentication token' });
+            }
             try {
                 bearerActor = jwt.verify(bearerToken, JWT_SECRET);
             } catch {

@@ -4,6 +4,7 @@ import random
 import datetime
 import sys
 import shutil
+import uuid
 from nanoid import generate
 
 # Phase 1: Structural Foundation & Reference Tables
@@ -99,6 +100,26 @@ PROFILE_STATUS = [
 for base in PROFILE_STATUS:
     base["id"] = generate(size=10)
 
+ACCOMPLISHMENT_STATUS = [
+    {"statusName": "Review"},
+    {"statusName": "Verified"},
+    {"statusName": "Dubious"},
+    {"statusName": "Archived"}
+]
+for base in ACCOMPLISHMENT_STATUS:
+    base["id"] = generate(size=10)
+
+ACCOMPLISHMENT_CATEGORY = [
+    {"categoryName": "Board / Licensure Exam"},
+    {"categoryName": "Postgraduate Studies"},
+    {"categoryName": "Research Grant"},
+    {"categoryName": "Speaking Immersion"},
+    {"categoryName": "Award / Honor"},
+    {"categoryName": "Other"}
+]
+for base in ACCOMPLISHMENT_CATEGORY:
+    base["id"] = generate(size=10)
+
 ACHIEVEMENTS = [
     {"achievementCategory": 1, "achievementTier": 1, "achievementTitle": "1-Year Club", "achievementDescription": "Has been a member for 1 year.", "achievementIcon": "Star"},
     {"achievementCategory": 1, "achievementTier": 2, "achievementTitle": "3-Year Club", "achievementDescription": "Has been a member for 3 years.", "achievementIcon": "Sparkle"},
@@ -112,7 +133,8 @@ ACHIEVEMENTS = [
     {"achievementCategory": 5, "achievementTier": 1, "achievementTitle": "Contributor I", "achievementDescription": "Written 10 comments.", "achievementIcon": "MessageSquare"},
     {"achievementCategory": 5, "achievementTier": 2, "achievementTitle": "Contributor II", "achievementDescription": "Written 50 comments.", "achievementIcon": "MessageCircle"},
     {"achievementCategory": 10000, "achievementTier": 1, "achievementTitle": "READS Alumni", "achievementDescription": "Part of the Recoletos Educational Assistance for Deserving Students.", "achievementIcon": "BookOpen"},
-    {"achievementCategory": 10001, "achievementTier": 1, "achievementTitle": "Verified", "achievementDescription": "User has been verified.", "achievementIcon": "Gear"}
+    {"achievementCategory": 10001, "achievementTier": 1, "achievementTitle": "Verified", "achievementDescription": "User has been verified.", "achievementIcon": "Gear"},
+    {"achievementCategory": 10002, "achievementTier": 1, "achievementTitle": "Hall of Fame", "achievementDescription": "Featured in the SEA Alumni Association Hall of Fame.", "achievementIcon": "Trophy"}
 ]
 for base in ACHIEVEMENTS:
     base["id"] = generate(size=10)
@@ -738,9 +760,383 @@ def generate_phase_5(USER, BULLETIN, EVENTS, USER_STATISTICS, USER_CONNECTIONS, 
             
     return COMMENTS, DONATIONS, USER_RSVP, BULLETIN_LIKES, COMMENT_LIKES
 
+# ----------------- PHASE 6: Accomplishments & Hall of Fame -----------------
+
+DEGREE_BOARD_EXAMS = {
+    "BSME": "Mechanical Engineer Licensure Examination",
+    "BSCE": "Civil Engineer Licensure Examination",
+    "BSIE": "Certified Industrial Engineer Examination",
+    "BSEE": "Registered Electrical Engineer Licensure Examination",
+    "BSECE": "Electronics Engineer Licensure Examination",
+    "BSCpE": "Certified Computer Engineer Examination",
+}
+
+ACCOMPLISHMENT_TEMPLATES = {
+    "Postgraduate Studies": [
+        ("Completed Master of Engineering in Structural Systems", "Graduated with thesis honors focusing on resilient concrete structures in Visayas."),
+        ("Completed M.S. in Renewable Energy Systems", "Published graduate capstone on microgrid load balancing for island communities."),
+        ("Doctor of Engineering Candidate in Robotics", "Advanced to doctoral candidacy with full university fellowship."),
+    ],
+    "Research Grant": [
+        ("DOST-PCIEERD Sustainable Infrastructure Grant", "Lead investigator for a 24-month flood mitigation telemetry research grant."),
+        ("ASEAN Green Manufacturing Innovation Grant", "Awarded regional research funding for industrial energy optimization."),
+        ("IEEE Smart Grid Embedded Systems Grant", "Co-authored funded research on low-cost substation fault diagnostics."),
+    ],
+    "Speaking Immersion": [
+        ("Keynote Speaker at Visayas Engineering Summit", "Delivered plenary address on AI-assisted engineering design workflows."),
+        ("Panelist at Philippine Semiconductor & Systems Forum", "Shared industry perspectives on firmware reliability and hardware testing."),
+        ("Guest Lecturer for USJ-R SEA Industry Immersion", "Mentored senior engineering students on project management and ethics."),
+    ],
+    "Award / Honor": [
+        ("Outstanding Young Engineer Award — Region VII", "Recognized for community-centered engineering leadership and public service."),
+        ("Best Technical Paper Award — National Engineering Congress", "Awarded first place among 85 peer-reviewed papers nationwide."),
+        ("Corporate Innovation Excellence Medalist", "Honored for spearheading zero-downtime plant automation upgrades."),
+    ],
+    "Other": [
+        ("Founded Cebu Open Hardware Makerspace", "Established a community workshop supporting student and alumni engineering prototypes."),
+        ("Published Engineering Review Handbook", "Authored an open-access board review problem set adopted by local reviewees."),
+    ],
+}
+
+HALL_OF_FAME_BANNER_POOL = [
+    "/uploads/bulletin-success.jpg",
+    "/uploads/bulletin-image.jpg",
+    "/uploads/events-conference.jpg",
+    None,
+]
+
+def generate_phase_6(USER, PROFILE, USER_STATISTICS, USER_ACHIEVEMENT):
+    ACCOMPLISHMENTS = []
+    HALL_OF_FAME = []
+
+    user_status_by_id = {s["id"]: s["statusName"] for s in USER_STATUS}
+    acc_status_by_name = {s["statusName"]: s["id"] for s in ACCOMPLISHMENT_STATUS}
+    acc_cat_by_name = {c["categoryName"]: c["id"] for c in ACCOMPLISHMENT_CATEGORY}
+    content_status_by_name = {s["statusName"]: s["id"] for s in CONTENT_STATUS}
+    profile_by_user = {p["userId"]: p for p in PROFILE}
+    degree_by_id = {d["id"]: d for d in DEGREE}
+    degree_by_abbr = {d["degreeAbbr"]: d for d in DEGREE}
+    user_reg_map = {s["userId"]: to_dt(s["dateRegistered"]) for s in USER_STATISTICS}
+
+    active_users = [
+        u for u in USER
+        if user_status_by_id.get(u["userStatusId"]) in ("Regular", "Official")
+    ]
+    if not active_users:
+        active_users = list(USER)
+
+    # Group active users by degree for rich cross-department representation
+    users_by_degree = {}
+    for u in active_users:
+        prof = profile_by_user.get(u["userId"])
+        if prof:
+            users_by_degree.setdefault(prof["degreeId"], []).append(u)
+
+    def pick_user_for_degree(deg_id, fallback_idx=0):
+        candidates = users_by_degree.get(deg_id)
+        if candidates:
+            return random.choice(candidates)
+        return active_users[fallback_idx % len(active_users)]
+
+    # 1. Generate realistic mock Accomplishments across active alumni users
+    # Deterministic plan guarantees every category, status, consent, board topnotcher/passer,
+    # and multi-entry submissionBatchId sizes (1..5) appear in every generated dataset.
+    batch_plans = [
+        # Batch of 1: Verified Topnotcher, full_name consent
+        {"size": 1, "consent": "full_name", "edu": "1", "entries": [
+            {"category": "Board / Licensure Exam", "status": "Verified", "topnotcher": True, "rank": 2}
+        ]},
+        # Batch of 2: Verified Topnotcher + Postgraduate, general_terms consent
+        {"size": 2, "consent": "general_terms", "edu": "2", "entries": [
+            {"category": "Board / Licensure Exam", "status": "Verified", "topnotcher": True, "rank": 5},
+            {"category": "Postgraduate Studies", "status": "Verified"},
+        ]},
+        # Batch of 3: Mix of Verified passer, Review, and Dubious; full_name consent
+        {"size": 3, "consent": "full_name", "edu": "3", "entries": [
+            {"category": "Board / Licensure Exam", "status": "Verified", "topnotcher": False},
+            {"category": "Research Grant", "status": "Review"},
+            {"category": "Speaking Immersion", "status": "Dubious"},
+        ]},
+        # Batch of 4: Internal-only consent (must NEVER be linked to HallOfFame!)
+        {"size": 4, "consent": "internal_only", "edu": "4", "entries": [
+            {"category": "Board / Licensure Exam", "status": "Verified", "topnotcher": True, "rank": 8},
+            {"category": "Award / Honor", "status": "Verified"},
+            {"category": "Other", "status": "Review"},
+            {"category": "Postgraduate Studies", "status": "Archived"},
+        ]},
+        # Batch of 5 (maximum allowed per submission form): full_name consent
+        {"size": 5, "consent": "full_name", "edu": "5", "edu_other": "Post-baccalaureate Diploma in Systems Engineering", "entries": [
+            {"category": "Board / Licensure Exam", "status": "Verified", "topnotcher": True, "rank": 1},
+            {"category": "Research Grant", "status": "Verified"},
+            {"category": "Speaking Immersion", "status": "Verified"},
+            {"category": "Award / Honor", "status": "Review"},
+            {"category": "Other", "status": "Archived"},
+        ]},
+        # Additional batches ensuring all 6 degrees get consented accomplishments
+        {"size": 2, "consent": "full_name", "edu": "1", "entries": [
+            {"category": "Board / Licensure Exam", "status": "Verified", "topnotcher": True, "rank": 4},
+            {"category": "Award / Honor", "status": "Verified"},
+        ]},
+        {"size": 2, "consent": "general_terms", "edu": "2", "entries": [
+            {"category": "Board / Licensure Exam", "status": "Verified", "topnotcher": False},
+            {"category": "Speaking Immersion", "status": "Verified"},
+        ]},
+        {"size": 2, "consent": "full_name", "edu": "1", "entries": [
+            {"category": "Board / Licensure Exam", "status": "Review", "topnotcher": True, "rank": 9},
+            {"category": "Research Grant", "status": "Verified"},
+        ]},
+        {"size": 1, "consent": "internal_only", "edu": "1", "entries": [
+            {"category": "Board / Licensure Exam", "status": "Verified", "topnotcher": False},
+        ]},
+        {"size": 3, "consent": "general_terms", "edu": "2", "entries": [
+            {"category": "Postgraduate Studies", "status": "Verified"},
+            {"category": "Award / Honor", "status": "Verified"},
+            {"category": "Other", "status": "Dubious"},
+        ]},
+        {"size": 1, "consent": "full_name", "edu": "1", "entries": [
+            {"category": "Board / Licensure Exam", "status": "Verified", "topnotcher": True, "rank": 7},
+        ]},
+        {"size": 2, "consent": "full_name", "edu": "3", "entries": [
+            {"category": "Research Grant", "status": "Verified"},
+            {"category": "Speaking Immersion", "status": "Review"},
+        ]},
+    ]
+
+    for idx, plan in enumerate(batch_plans):
+        deg = DEGREE[idx % len(DEGREE)]
+        user_obj = pick_user_for_degree(deg["id"], idx)
+        uid = user_obj["userId"]
+        prof = profile_by_user.get(uid, {})
+        user_deg = degree_by_id.get(prof.get("degreeId"), deg)
+        deg_abbr = user_deg["degreeAbbr"]
+        user_batch_year = prof.get("batch") or 2020
+        user_reg = user_reg_map.get(uid, datetime.datetime(2024, 1, 1))
+
+        submission_batch_id = str(uuid.uuid4())
+        submitted_dt = random_date_between(user_reg, max(user_reg, NOW - datetime.timedelta(days=1)))
+        submitted_iso = to_iso(submitted_dt)
+        contact_phone = prof.get("phone") or f"+63 917 555 {random.randint(1000, 9999)}"
+        edu_status = plan["edu"]
+        edu_other = plan.get("edu_other")
+
+        for entry_spec in plan["entries"]:
+            cat_name = entry_spec["category"]
+            status_name = entry_spec["status"]
+            is_board = (cat_name == "Board / Licensure Exam")
+
+            exam_name = None
+            exam_year = None
+            board_rank = None
+            board_rating = None
+
+            if is_board:
+                exam_name = DEGREE_BOARD_EXAMS.get(deg_abbr, "Philippine Engineering Licensure Examination")
+                min_exam_year = min(max(user_batch_year, 2000), NOW.year)
+                exam_year = random.randint(min_exam_year, NOW.year)
+                if entry_spec.get("topnotcher"):
+                    board_rank = entry_spec.get("rank") or random.randint(1, 10)
+                    board_rating = round(random.uniform(89.0, 94.8), 2)
+                    title = f"Top {board_rank} Placer — {exam_year} {exam_name}"
+                    details = f"Placed Rank #{board_rank} nationally with a board rating of {board_rating:.2f}% in the {exam_year} {exam_name}."
+                else:
+                    board_rank = None
+                    board_rating = round(random.uniform(78.5, 88.8), 2)
+                    title = f"Board Exam Passer — {exam_year} {exam_name}"
+                    details = f"Successfully passed the {exam_year} {exam_name} with a rating of {board_rating:.2f}%."
+            else:
+                tpl_title, tpl_details = random.choice(ACCOMPLISHMENT_TEMPLATES[cat_name])
+                title = f"{tpl_title} ({deg_abbr})"
+                details = tpl_details
+
+            review_date = None
+            admin_id = None
+            admin_notes = None
+            if status_name != "Review":
+                review_dt = random_date_between(submitted_dt, NOW)
+                review_date = to_iso(review_dt)
+                admin_id = random.choice(["admin1", "admin2", "admin3"])
+                if status_name == "Verified":
+                    admin_notes = "Verified against official PRC / institutional records."
+                elif status_name == "Dubious":
+                    admin_notes = "Pending clearer supporting documentation from alumnus."
+                elif status_name == "Archived":
+                    admin_notes = "Archived after annual alumni reporting cycle."
+
+            ACCOMPLISHMENTS.append({
+                "id": generate(size=10),
+                "userId": uid,
+                "accomplishmentStatusId": acc_status_by_name[status_name],
+                "accomplishmentCategoryId": acc_cat_by_name[cat_name],
+                "submissionBatchId": submission_batch_id,
+                "title": title,
+                "details": details,
+                "submittedAt": submitted_iso,
+                "reviewDate": review_date,
+                "adminId": admin_id,
+                "adminNotes": admin_notes,
+                "contactPhone": contact_phone,
+                "educationStatus": edu_status,
+                "educationStatusOther": edu_other,
+                "publicationConsent": plan["consent"],
+                "isBoardExam": is_board,
+                "examName": exam_name,
+                "examYear": exam_year,
+                "boardRank": board_rank,
+                "boardRating": board_rating,
+                "attachmentPath": None,
+                "attachmentOriginalName": None,
+                "attachmentMimeType": None,
+                "attachmentSize": None,
+            })
+
+    # 2. Generate realistic mock Hall of Fame entries
+    # Filter consented accomplishments (ONLY full_name / general_terms may be linked)
+    consented_accomplishments = [
+        a for a in ACCOMPLISHMENTS
+        if a["publicationConsent"] in ("full_name", "general_terms")
+    ]
+    verified_consented = [
+        a for a in consented_accomplishments
+        if a["accomplishmentStatusId"] == acc_status_by_name["Verified"]
+    ]
+    link_pool = verified_consented + [a for a in consented_accomplishments if a not in verified_consented]
+
+    # Deterministic matrix covering all 6 degrees + SEA-wide (degreeId: None) + all 5 ContentStatuses
+    hof_specs = [
+        # Approved linked entries across all 6 degrees
+        {"degree_abbr": "BSME", "status": "Approved", "link_idx": 0, "title_prefix": "Mechanical Engineering Licensure Excellence"},
+        {"degree_abbr": "BSCE", "status": "Approved", "link_idx": 1, "title_prefix": "Civil Engineering Structural Distinction"},
+        {"degree_abbr": "BSIE", "status": "Approved", "link_idx": 2, "title_prefix": "Industrial Engineering Systems Innovation"},
+        {"degree_abbr": "BSEE", "status": "Approved", "link_idx": 3, "title_prefix": "Electrical Engineering Grid Leadership"},
+        {"degree_abbr": "BSECE", "status": "Approved", "link_idx": 4, "title_prefix": "Electronics Engineering Research Spotlight"},
+        {"degree_abbr": "BSCpE", "status": "Approved", "link_idx": 5, "title_prefix": "Computer Engineering Innovation Laureate"},
+        # Approved SEA-wide entries (degreeId: None) — 1 linked, 2 standalone
+        {"degree_abbr": None, "status": "Approved", "link_idx": 6, "title_prefix": "SEA Alumni Association Outstanding Board Achiever"},
+        {"degree_abbr": None, "status": "Approved", "link_idx": None, "title_prefix": "USJ-R School of Engineering & Architecture Centennial Honorees"},
+        {"degree_abbr": None, "status": "Approved", "link_idx": None, "title_prefix": "SEA Alumni Industry Mentorship & Scholarship Pioneers"},
+        # Additional Approved degree entries for richer feed & BM25 corpus
+        {"degree_abbr": "BSCE", "status": "Approved", "link_idx": None, "title_prefix": "Sustainable Visayas Bridge Engineering Recognition"},
+        {"degree_abbr": "BSCpE", "status": "Approved", "link_idx": None, "title_prefix": "Open-Source Embedded Telemetry Innovation Showcase"},
+        # Non-Approved statuses (Pending, Flagged, Rejected, Archived) — mix of linked and unlinked
+        {"degree_abbr": "BSME", "status": "Pending", "link_idx": 7, "title_prefix": "Draft Spotlight: Thermal Energy Automation"},
+        {"degree_abbr": None, "status": "Pending", "link_idx": None, "title_prefix": "Draft SEA-Wide Innovation Colloquium Feature"},
+        {"degree_abbr": "BSEE", "status": "Flagged", "link_idx": 8, "title_prefix": "Flagged Review: Power Systems Patent Milestone"},
+        {"degree_abbr": "BSIE", "status": "Rejected", "link_idx": None, "title_prefix": "Withdrawn Entry: Duplicate Citation Draft"},
+        {"degree_abbr": "BSECE", "status": "Archived", "link_idx": None, "title_prefix": "2022 Archive: Regional Robotics Championship"},
+        {"degree_abbr": None, "status": "Archived", "link_idx": None, "title_prefix": "2021 Archive: SEA Alumni Founders Commemoration"},
+    ]
+
+    acc_by_id = {a["id"]: a for a in ACCOMPLISHMENTS}
+
+    for i, spec in enumerate(hof_specs):
+        status_name = spec["status"]
+        deg_abbr = spec["degree_abbr"]
+        linked_acc = None
+        if spec["link_idx"] is not None and spec["link_idx"] < len(link_pool):
+            linked_acc = link_pool[spec["link_idx"]]
+
+        degree_id = degree_by_abbr[deg_abbr]["id"] if deg_abbr else None
+
+        if linked_acc:
+            linked_prof = profile_by_user.get(linked_acc["userId"], {})
+            alumnus_label = (
+                linked_prof.get("userName", "SEA Alumnus")
+                if linked_acc["publicationConsent"] == "full_name"
+                else f"a USJ-R {deg_abbr or 'SEA'} Alumnus (Batch {linked_prof.get('batch', '2020')})"
+            )
+            title = f"{spec['title_prefix']}: {linked_acc['title']}"
+            content = (
+                f"The USJ-R School of Engineering and Architecture Alumni Association proudly honors "
+                f"{alumnus_label} for achieving {linked_acc['title']}. "
+                f"{linked_acc.get('details') or ''} "
+                f"This milestone exemplifies Recoletos engineering rigor, community service, and technical leadership."
+            ).strip()
+            earliest_dt = to_dt(linked_acc["submittedAt"])
+        else:
+            title = spec["title_prefix"]
+            scope_text = f"the {degree_by_abbr[deg_abbr]['degreeName']} ({deg_abbr}) community" if deg_abbr else "the entire School of Engineering and Architecture (SEA) community"
+            content = (
+                f"Celebrating distinguished contributions across {scope_text} at the University of San Jose - Recoletos. "
+                f"Honorees recognized in this Hall of Fame feature demonstrated sustained excellence in licensure performance, "
+                f"applied engineering research, industry leadership, and alumni mentorship."
+            )
+            earliest_dt = datetime.datetime(2023, 1, 1)
+
+        created_dt = random_date_between(earliest_dt, max(earliest_dt, NOW - datetime.timedelta(hours=12)))
+        review_date = None
+        admin_notes = None
+        if status_name != "Pending":
+            review_dt = random_date_between(created_dt, NOW)
+            review_date = to_iso(review_dt)
+            if status_name == "Flagged":
+                admin_notes = "Please double-check citation dates before public release."
+            elif status_name == "Rejected":
+                admin_notes = "Superseded by a consolidated Hall of Fame feature."
+            elif status_name == "Archived":
+                admin_notes = "Archived after annual Hall of Fame showcase rotation."
+            elif status_name == "Approved":
+                admin_notes = "Approved for public Hall of Fame showcase."
+
+        HALL_OF_FAME.append({
+            "id": generate(size=10),
+            "adminId": random.choice(["admin1", "admin2", "admin3"]),
+            "adminNotes": admin_notes,
+            "accomplishmentId": linked_acc["id"] if linked_acc else None,
+            "contentStatusId": content_status_by_name[status_name],
+            "degreeId": degree_id,
+            "createdAt": to_iso(created_dt),
+            "reviewDate": review_date,
+            "title": title,
+            "readTimeMinutes": random.randint(2, 7),
+            "content": content,
+            "bannerImage": HALL_OF_FAME_BANNER_POOL[i % len(HALL_OF_FAME_BANNER_POOL)],
+        })
+
+    # 3. Award canonical "Hall of Fame" in-platform Achievement (category 10002, tier 1)
+    #    idempotently to every user with an Approved HallOfFame entry linked to their Accomplishment
+    hof_achievement_id = get_achievement_id(10002, 1)
+    approved_status_id = content_status_by_name["Approved"]
+    awarded_keys = {
+        (ua["userId"], ua["achievementId"], ua["achievementTier"])
+        for ua in USER_ACHIEVEMENT
+    }
+
+    for entry in HALL_OF_FAME:
+        if entry["contentStatusId"] != approved_status_id or not entry["accomplishmentId"]:
+            continue
+        linked_acc = acc_by_id.get(entry["accomplishmentId"])
+        if not linked_acc:
+            continue
+        uid = linked_acc["userId"]
+        key = (uid, hof_achievement_id, 1)
+        if key not in awarded_keys:
+            awarded_keys.add(key)
+            USER_ACHIEVEMENT.append({
+                "id": generate(size=10),
+                "userId": uid,
+                "achievementId": hof_achievement_id,
+                "achievementTier": 1,
+                "achievedDate": entry["reviewDate"] or entry["createdAt"],
+            })
+
+    # Re-sync UserStatistic.achievements counts after Hall of Fame awards
+    ach_counts = {}
+    for ua in USER_ACHIEVEMENT:
+        ach_counts[ua["userId"]] = ach_counts.get(ua["userId"], 0) + 1
+    for stat in USER_STATISTICS:
+        stat["achievements"] = ach_counts.get(stat["userId"], 0)
+
+    return ACCOMPLISHMENTS, HALL_OF_FAME
+
 def main():
+    output_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "db.json")
+    if "--output" in sys.argv:
+        idx = sys.argv.index("--output")
+        if idx + 1 >= len(sys.argv):
+            raise SystemExit("Error: --output requires a file path argument")
+        output_path = os.path.abspath(sys.argv[idx + 1])
+
     if "--empty" in sys.argv:
-        output_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "db.json")
         empty_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "db-empty.json")
         shutil.copy(empty_path, output_path)
         print(f"Generated empty database at {output_path}")
@@ -750,6 +1146,7 @@ def main():
     USER_CONNECTIONS, USER_ACHIEVEMENT = generate_phase_3(USER, USER_STATISTICS)
     ADMIN, LOCATION, BULLETIN, EVENTS = generate_phase_4(USER, USER_STATISTICS)
     COMMENTS, DONATIONS, USER_RSVP, BULLETIN_LIKES, COMMENT_LIKES = generate_phase_5(USER, BULLETIN, EVENTS, USER_STATISTICS, USER_CONNECTIONS, USER_ACHIEVEMENT)
+    ACCOMPLISHMENTS, HALL_OF_FAME = generate_phase_6(USER, PROFILE, USER_STATISTICS, USER_ACHIEVEMENT)
 
     db = {
         "degrees": DEGREE,
@@ -763,6 +1160,8 @@ def main():
         # No time to implement this anymore :(
         "notificationType": [{"notificationTypeName": "System", "id": "c73701e6-1a17-4d8d-814c-20182ff01639"}],
         "profileStatuses": PROFILE_STATUS,
+        "accomplishmentStatuses": ACCOMPLISHMENT_STATUS,
+        "accomplishmentCategories": ACCOMPLISHMENT_CATEGORY,
         "achievements": ACHIEVEMENTS,
         "users": USER,
         "userAuths": USER_AUTH,
@@ -779,13 +1178,14 @@ def main():
         "donations": DONATIONS,
         "userRsvps": USER_RSVP,
         "bulletinLikes": BULLETIN_LIKES,
-        "commentLikes": COMMENT_LIKES
+        "commentLikes": COMMENT_LIKES,
+        "accomplishments": ACCOMPLISHMENTS,
+        "hallOfFame": HALL_OF_FAME
     }
 
-    output_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "db.json")
     with open(output_path, "w", encoding="utf-8") as f:
         json.dump(db, f, indent=4)
-    print(f"Generated Phase 1-5 database at {output_path}")
+    print(f"Generated Phase 1-6 database at {output_path}")
 
 if __name__ == "__main__":
     main()

@@ -383,5 +383,6 @@
     "userRsvps": [],
     "bulletinLikes": [],
     "commentLikes": [],
-    "accomplishments": []
+    "accomplishments": [],
+    "hallOfFame": []
 }
