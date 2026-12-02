@@ -131,7 +131,6 @@ export function HallOfFameModal({
 
     const [consentedAccomplishments, setConsentedAccomplishments] = useState<ConsentedAccomplishmentSummary[]>([]);
     const [loadingAccomplishments, setLoadingAccomplishments] = useState(false);
-    const [isAccomplishmentsStub, setIsAccomplishmentsStub] = useState(false);
     const [accomplishmentQuery, setAccomplishmentQuery] = useState('');
     const [selectedAccomplishment, setSelectedAccomplishment] = useState<ConsentedAccomplishmentSummary | null>(
         () => initialData?.accomplishment || null
@@ -191,15 +190,11 @@ export function HallOfFameModal({
                 if (cancelled) return;
                 const { items } = unwrapListResponse<ConsentedAccomplishmentSummary>(res);
                 setConsentedAccomplishments(filterConsentedAccomplishments(items, ''));
-                setIsAccomplishmentsStub(Boolean(res.data?.stub));
             })
             .catch((err) => {
                 if (!cancelled) {
                     console.error('Failed to load consented accomplishments:', err);
                     setConsentedAccomplishments([]);
-                    if (axios.isAxiosError(err) && err.response?.status === 501) {
-                        setIsAccomplishmentsStub(true);
-                    }
                 }
             })
             .finally(() => {
@@ -653,11 +648,9 @@ export function HallOfFameModal({
                                         </div>
                                     ) : (
                                         <div className="py-3 px-3 text-xs text-gray-500 bg-white rounded-md border border-dashed text-center">
-                                            {isAccomplishmentsStub
-                                                ? 'Consented accomplishments picker is connected to the Milestone 4 API stub and will populate once backend queries are implemented.'
-                                                : accomplishmentQuery.trim()
-                                                    ? 'No consented accomplishments match your search.'
-                                                    : 'No consented accomplishments available to link yet.'}
+                                            {accomplishmentQuery.trim()
+                                                ? 'No consented accomplishments match your search.'
+                                                : 'No consented accomplishments available to link yet.'}
                                         </div>
                                     )}
                                 </div>

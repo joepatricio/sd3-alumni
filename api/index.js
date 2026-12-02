@@ -13,7 +13,7 @@ import sharp from 'sharp';
 import { v4 as uuidv4 } from 'uuid';
 import { PrismaClient } from "@prisma-client/client";
 import { PrismaBetterSqlite3 } from "@prisma/adapter-better-sqlite3";
-import { parseWhere, parseSort, numericFields } from './queryParser.js';
+import { parseWhere, parseSort, numericFields, sanitizeFts5Query, buildFts5ColumnQuery } from './queryParser.js';
 import { rateLimit, ipKeyGenerator } from 'express-rate-limit';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -89,13 +89,60 @@ const adapter = new PrismaBetterSqlite3({
 });
 const basePrisma = new PrismaClient({ adapter });
 
+let hallOfFameFtsReadyPromise = null;
+
+async function ensureHallOfFameFtsReady() {
+    if (!hallOfFameFtsReadyPromise) {
+        hallOfFameFtsReadyPromise = (async () => {
+            await basePrisma.$executeRawUnsafe(`
+                CREATE VIRTUAL TABLE IF NOT EXISTS HallOfFameFts USING fts5(
+                    id UNINDEXED,
+                    title,
+                    content,
+                    content='HallOfFame',
+                    content_rowid='rowid'
+                );
+            `);
+            await basePrisma.$executeRawUnsafe(`
+                CREATE TRIGGER IF NOT EXISTS halloffame_fts_ai AFTER INSERT ON HallOfFame BEGIN
+                    INSERT INTO HallOfFameFts(rowid, id, title, content)
+                    VALUES (new.rowid, new.id, new.title, new.content);
+                END;
+            `);
+            await basePrisma.$executeRawUnsafe(`
+                CREATE TRIGGER IF NOT EXISTS halloffame_fts_ad AFTER DELETE ON HallOfFame BEGIN
+                    INSERT INTO HallOfFameFts(HallOfFameFts, rowid, id, title, content)
+                    VALUES ('delete', old.rowid, old.id, old.title, old.content);
+                END;
+            `);
+            await basePrisma.$executeRawUnsafe(`
+                CREATE TRIGGER IF NOT EXISTS halloffame_fts_au AFTER UPDATE OF title, content ON HallOfFame BEGIN
+                    INSERT INTO HallOfFameFts(HallOfFameFts, rowid, id, title, content)
+                    VALUES ('delete', old.rowid, old.id, old.title, old.content);
+                    INSERT INTO HallOfFameFts(rowid, id, title, content)
+                    VALUES (new.rowid, new.id, new.title, new.content);
+                END;
+            `);
+            await basePrisma.$executeRawUnsafe(`
+                INSERT INTO HallOfFameFts(HallOfFameFts) VALUES('rebuild');
+            `);
+            console.log("[SQLite] Initialized HallOfFameFts virtual table, sync triggers, and FTS5 index.");
+        })().catch((err) => {
+            hallOfFameFtsReadyPromise = null;
+            throw err;
+        });
+    }
+    return hallOfFameFtsReadyPromise;
+}
+
 (async () => {
     try {
         await basePrisma.$executeRawUnsafe('PRAGMA journal_mode = DELETE;');
         await basePrisma.$executeRawUnsafe('PRAGMA busy_timeout = 10000;');
         console.log("[SQLite] Maintained PRAGMA journal_mode = DELETE and busy_timeout = 10000 (10s lock timeout).");
+        await ensureHallOfFameFtsReady();
     } catch (e) {
-        console.warn("Could not set SQLite journal mode / busy_timeout:", e.message);
+        console.warn("Could not set SQLite journal mode / busy_timeout / FTS5:", e.message);
     }
 })();
 
@@ -2427,86 +2474,795 @@ app.post('/api/admin/accomplishments/:id/status', authenticateAdminToken, handle
 app.put('/api/admin/accomplishments/:id/status', authenticateAdminToken, handleAdminUpdateAccomplishmentStatus);
 
 // =============================================================================
-// Milestone 4 Admin Hall of Fame API Stubs (Top-Down UI-First Phase)
-// TODO(Milestone 4): Replace stubs with full Prisma queries, SQLite FTS5 BM25
-// content search (`HallOfFameFts` + `sanitizeFts5Query`), publication-consent
-// validation on `accomplishmentId`, and idempotent `awardHallOfFameAchievement`
-// (`achievementCategory: 10002`, `achievementTier: 1`, title `"Hall of Fame"`).
+// Milestone 4 Admin Hall of Fame APIs, FTS5 BM25 Content Search & Achievement
 // =============================================================================
 
-// Stub: Admin GET Consented Accomplishments for Hall of Fame picker
-app.get('/api/admin/accomplishments/consented', authenticateAdminToken, (req, res) => {
-    // TODO(Milestone 4): Query Accomplishments where publicationConsent IN ('full_name', 'general_terms')
-    // with optional search filtering and lightweight user/category summary hydration.
-    res.set('X-API-Stub', 'true');
-    res.set('Cache-Control', 'private, no-store');
-    return res.status(200).json({
-        items: 0,
-        data: [],
-        stub: true
-    });
-});
-
-// Stub: Admin GET Hall of Fame entries (with FTS5 BM25 searchContent)
-app.get('/api/admin/hall-of-fame', authenticateAdminToken, (req, res) => {
-    // TODO(Milestone 4): Support _page, _per_page, _sort, _where (status, degree / 'SEA only',
-    // createdAt range, title contains), plus FTS5 bm25(HallOfFameFts) ranking for `searchContent`,
-    // hydrating status, degree, admin: { id, username }, and linked consented accomplishment summary.
-    res.set('X-API-Stub', 'true');
-    res.set('Cache-Control', 'private, no-store');
-    return res.status(200).json({
-        first: 1,
-        prev: null,
-        next: null,
-        last: 0,
-        pages: 0,
-        items: 0,
-        data: [],
-        stub: true
-    });
-});
-
-// Stub: Admin POST Hall of Fame entry
-app.post('/api/admin/hall-of-fame', authenticateAdminToken, contentLimiter, (req, res) => {
-    // TODO(Milestone 4): Validate payload, reject internal_only accomplishmentId with 400,
-    // create HallOfFame row, award Hall of Fame achievement atomically if Approved, and invalidate feedCache.
-    res.set('X-API-Stub', 'true');
-    res.set('Cache-Control', 'private, no-store');
-    return res.status(501).json({
-        error: 'Not implemented: POST /api/admin/hall-of-fame is a Milestone 4 API stub.',
-        stub: true
-    });
-});
-
-// Stub: Admin PATCH / PUT Hall of Fame entry
-const handleAdminUpdateHallOfFameStub = (req, res) => {
-    // TODO(Milestone 4): Update HallOfFame fields, re-validate consented accomplishmentId if changed,
-    // trigger awardHallOfFameAchievement if Approved, and invalidate feedCache.
-    res.set('X-API-Stub', 'true');
-    res.set('Cache-Control', 'private, no-store');
-    return res.status(501).json({
-        error: 'Not implemented: PATCH /api/admin/hall-of-fame/:id is a Milestone 4 API stub.',
-        stub: true
-    });
+const HALL_OF_FAME_ACHIEVEMENT_SPEC = {
+    id: 'hofAch1002',
+    achievementCategory: 10002,
+    achievementTier: 1,
+    achievementTitle: 'Hall of Fame',
+    achievementDescription: 'Featured in the SEA Alumni Association Hall of Fame.',
+    achievementIcon: 'Trophy',
 };
-app.patch('/api/admin/hall-of-fame/:id', authenticateAdminToken, handleAdminUpdateHallOfFameStub);
-app.put('/api/admin/hall-of-fame/:id', authenticateAdminToken, handleAdminUpdateHallOfFameStub);
 
-// Stub: Admin Update Hall of Fame status
-const handleAdminUpdateHallOfFameStatusStub = (req, res) => {
-    // TODO(Milestone 4): Update contentStatusId, adminId, reviewDate, adminNotes,
-    // trigger awardHallOfFameAchievement when transitioning to Approved with linked accomplishmentId,
-    // and invalidate feedCache.
-    res.set('X-API-Stub', 'true');
-    res.set('Cache-Control', 'private, no-store');
-    return res.status(501).json({
-        error: 'Not implemented: /api/admin/hall-of-fame/:id/status is a Milestone 4 API stub.',
-        stub: true
-    });
+const CONSENTED_PUBLICATION_VALUES = new Set(['full_name', 'general_terms']);
+
+const adminConsentedAccomplishmentSelect = {
+    id: true,
+    title: true,
+    publicationConsent: true,
+    submittedAt: true,
+    isBoardExam: true,
+    examName: true,
+    examYear: true,
+    boardRank: true,
+    category: { select: { id: true, categoryName: true } },
+    status: { select: { id: true, statusName: true } },
+    user: {
+        select: {
+            id: true,
+            profile: {
+                select: {
+                    userName: true,
+                    batch: true,
+                    degree: { select: { id: true, degreeName: true, degreeAbbr: true } }
+                }
+            }
+        }
+    }
 };
-app.patch('/api/admin/hall-of-fame/:id/status', authenticateAdminToken, handleAdminUpdateHallOfFameStatusStub);
-app.post('/api/admin/hall-of-fame/:id/status', authenticateAdminToken, handleAdminUpdateHallOfFameStatusStub);
-app.put('/api/admin/hall-of-fame/:id/status', authenticateAdminToken, handleAdminUpdateHallOfFameStatusStub);
+
+const adminHallOfFameInclude = {
+    status: { select: { id: true, statusName: true } },
+    degree: { select: { id: true, degreeName: true, degreeAbbr: true } },
+    admin: { select: { id: true, username: true } },
+    accomplishment: { select: adminConsentedAccomplishmentSelect }
+};
+
+class HallOfFameHttpError extends Error {
+    constructor(statusCode, message) {
+        super(message);
+        this.statusCode = statusCode;
+    }
+}
+
+function formatAdminHallOfFame(data) {
+    const formatOne = (item) => {
+        if (!item) return item;
+        const copy = { ...item };
+        if (copy.status && !copy.contentStatus) {
+            copy.contentStatus = copy.status;
+        }
+        return copy;
+    };
+    return Array.isArray(data) ? data.map(formatOne) : formatOne(data);
+}
+
+function normalizeAdminHallOfFameOrderBy(orderBy) {
+    if (!Array.isArray(orderBy)) return undefined;
+    return orderBy.map((clause) => {
+        if (!clause || typeof clause !== 'object') return clause;
+        const normalized = {};
+        for (const [k, v] of Object.entries(clause)) {
+            if (k === 'contentStatus') {
+                normalized.status = typeof v === 'string' ? { statusName: v } : v;
+            } else if (k === 'status' && typeof v === 'string') {
+                normalized.status = { statusName: v };
+            } else if (k === 'degree' && typeof v === 'string') {
+                normalized.degree = { degreeAbbr: v };
+            } else {
+                normalized[k] = v;
+            }
+        }
+        return normalized;
+    });
+}
+
+function buildAdminHallOfFameListPayload(items, totalItems, { page, perPage }) {
+    const formatted = formatAdminHallOfFame(items);
+    if (page !== undefined && perPage !== undefined) {
+        const totalPages = Math.ceil(totalItems / perPage);
+        return {
+            first: 1,
+            prev: page > 1 ? page - 1 : null,
+            next: page < totalPages ? page + 1 : null,
+            last: totalPages,
+            pages: totalPages,
+            items: totalItems,
+            data: formatted
+        };
+    }
+    if (perPage !== undefined) {
+        return {
+            items: totalItems,
+            data: formatted
+        };
+    }
+    return formatted;
+}
+
+async function assertConsentedAccomplishment(tx, accomplishmentId) {
+    const accomplishment = await tx.accomplishment.findUnique({
+        where: { id: accomplishmentId },
+        select: { id: true, userId: true, title: true, publicationConsent: true }
+    });
+    if (!accomplishment) {
+        throw new HallOfFameHttpError(400, 'Referenced accomplishment not found.');
+    }
+    if (!CONSENTED_PUBLICATION_VALUES.has(accomplishment.publicationConsent)) {
+        throw new HallOfFameHttpError(
+            400,
+            'Cannot link an accomplishment without publication consent (internal_only accomplishments cannot be featured in the Hall of Fame).'
+        );
+    }
+    return accomplishment;
+}
+
+async function awardHallOfFameAchievement(tx, accomplishmentId, hallOfFameId = null) {
+    if (!accomplishmentId) {
+        return { awarded: false, achievementCreated: false };
+    }
+
+    const accomplishment = await tx.accomplishment.findUnique({
+        where: { id: accomplishmentId },
+        select: { id: true, userId: true, title: true }
+    });
+    if (!accomplishment?.userId) {
+        return { awarded: false, achievementCreated: false };
+    }
+
+    let achievementCreated = false;
+    let hofAchievement = await tx.achievement.findFirst({
+        where: {
+            achievementCategory: HALL_OF_FAME_ACHIEVEMENT_SPEC.achievementCategory,
+            achievementTier: HALL_OF_FAME_ACHIEVEMENT_SPEC.achievementTier,
+        }
+    });
+    if (!hofAchievement) {
+        hofAchievement = await tx.achievement.create({
+            data: { ...HALL_OF_FAME_ACHIEVEMENT_SPEC }
+        });
+        achievementCreated = true;
+    }
+
+    const existing = await tx.userAchievement.findUnique({
+        where: {
+            userId_achievementId_achievementTier: {
+                userId: accomplishment.userId,
+                achievementId: hofAchievement.id,
+                achievementTier: hofAchievement.achievementTier,
+            }
+        }
+    });
+    if (existing) {
+        return { awarded: false, alreadyAwarded: true, achievementCreated };
+    }
+
+    try {
+        await tx.userAchievement.create({
+            data: {
+                userId: accomplishment.userId,
+                achievementId: hofAchievement.id,
+                achievementTier: hofAchievement.achievementTier,
+                achievedDate: new Date(),
+            }
+        });
+    } catch (err) {
+        if (err?.code === 'P2002') {
+            return { awarded: false, alreadyAwarded: true, achievementCreated };
+        }
+        throw err;
+    }
+
+    const userStats = await tx.userStatistic.findUnique({
+        where: { userId: accomplishment.userId }
+    });
+    if (userStats) {
+        await tx.userStatistic.update({
+            where: { userId: accomplishment.userId },
+            data: { achievements: { increment: 1 } }
+        });
+    }
+
+    const link = hallOfFameId ? `/hall-of-fame/${hallOfFameId}` : '/achievements';
+    await createNotification(
+        tx,
+        accomplishment.userId,
+        `Congratulations! You have been awarded the "Hall of Fame" achievement for "${accomplishment.title}".`,
+        link
+    );
+
+    return { awarded: true, achievementCreated };
+}
+
+async function resolveContentStatusInput(tx, statusInput) {
+    const trimmed = String(statusInput).trim();
+    if (!trimmed) {
+        throw new HallOfFameHttpError(400, 'Invalid content status specified.');
+    }
+    const statusRecord = await tx.contentStatus.findFirst({
+        where: {
+            OR: [
+                { id: trimmed },
+                { statusName: trimmed }
+            ]
+        }
+    });
+    if (!statusRecord) {
+        throw new HallOfFameHttpError(400, 'Invalid content status specified.');
+    }
+    return statusRecord;
+}
+
+async function resolveHallOfFamePayload(tx, body, { isUpdate }) {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        throw new HallOfFameHttpError(400, 'Invalid request payload.');
+    }
+
+    const data = {};
+    let resolvedStatusRecord = null;
+    let hasAccomplishmentIdField = false;
+
+    // Title
+    if (!isUpdate || body.title !== undefined) {
+        if (typeof body.title !== 'string') {
+            throw new HallOfFameHttpError(400, 'Title is required and must be a string.');
+        }
+        const trimmedTitle = body.title.trim();
+        if (trimmedTitle.length < 1 || trimmedTitle.length > 200) {
+            throw new HallOfFameHttpError(400, 'Title must be between 1 and 200 characters.');
+        }
+        data.title = trimmedTitle;
+    }
+
+    // Content
+    if (!isUpdate || body.content !== undefined) {
+        if (typeof body.content !== 'string') {
+            throw new HallOfFameHttpError(400, 'Content is required and must be a string.');
+        }
+        const trimmedContent = body.content.trim();
+        if (trimmedContent.length < 1) {
+            throw new HallOfFameHttpError(400, 'Content cannot be empty.');
+        }
+        data.content = trimmedContent;
+    }
+
+    // Read Time Minutes
+    if (!isUpdate || body.readTimeMinutes !== undefined) {
+        if (body.readTimeMinutes === undefined || body.readTimeMinutes === null || body.readTimeMinutes === '') {
+            if (!isUpdate) {
+                data.readTimeMinutes = 3;
+            }
+        } else {
+            const parsedReadTime = Number(body.readTimeMinutes);
+            if (!Number.isInteger(parsedReadTime) || parsedReadTime < 1 || parsedReadTime > 60) {
+                throw new HallOfFameHttpError(400, 'readTimeMinutes must be a whole number between 1 and 60.');
+            }
+            data.readTimeMinutes = parsedReadTime;
+        }
+    }
+
+    // Degree Program (nullable for SEA-wide)
+    if (!isUpdate || Object.prototype.hasOwnProperty.call(body, 'degreeId')) {
+        const rawDegreeId = body.degreeId;
+        if (
+            rawDegreeId === undefined ||
+            rawDegreeId === null ||
+            (typeof rawDegreeId === 'string' && (rawDegreeId.trim() === '' || rawDegreeId.trim().toUpperCase() === 'SEA'))
+        ) {
+            data.degreeId = null;
+        } else if (typeof rawDegreeId === 'string') {
+            const trimmedDegreeId = rawDegreeId.trim();
+            const degree = await tx.degree.findUnique({ where: { id: trimmedDegreeId } });
+            if (!degree) {
+                throw new HallOfFameHttpError(400, 'Invalid degreeId: degree program not found.');
+            }
+            data.degreeId = degree.id;
+        } else {
+            throw new HallOfFameHttpError(400, 'degreeId must be a string or null.');
+        }
+    }
+
+    // Optional Banner Image
+    if (!isUpdate || Object.prototype.hasOwnProperty.call(body, 'bannerImage')) {
+        const rawBanner = body.bannerImage;
+        if (rawBanner === undefined || rawBanner === null) {
+            data.bannerImage = null;
+        } else if (typeof rawBanner === 'string') {
+            const trimmedBanner = rawBanner.trim();
+            data.bannerImage = trimmedBanner.length > 0 ? trimmedBanner : null;
+        } else {
+            throw new HallOfFameHttpError(400, 'bannerImage must be a string or null.');
+        }
+    }
+
+    // Optional Admin Notes
+    if (!isUpdate || Object.prototype.hasOwnProperty.call(body, 'adminNotes')) {
+        const rawNotes = body.adminNotes;
+        if (rawNotes === undefined || rawNotes === null) {
+            data.adminNotes = null;
+        } else if (typeof rawNotes === 'string') {
+            const trimmedNotes = rawNotes.trim();
+            if (trimmedNotes.length > 1000) {
+                throw new HallOfFameHttpError(400, 'adminNotes must be 1000 characters or fewer.');
+            }
+            data.adminNotes = trimmedNotes.length > 0 ? trimmedNotes : null;
+        } else {
+            throw new HallOfFameHttpError(400, 'adminNotes must be a string or null.');
+        }
+    }
+
+    // Content Status (contentStatusId / status / statusName)
+    const statusInput = body.contentStatusId ?? body.status ?? body.statusName;
+    if (statusInput !== undefined && statusInput !== null && String(statusInput).trim() !== '') {
+        resolvedStatusRecord = await resolveContentStatusInput(tx, statusInput);
+        data.contentStatusId = resolvedStatusRecord.id;
+    } else if (!isUpdate) {
+        resolvedStatusRecord = await resolveContentStatusInput(tx, 'Pending');
+        data.contentStatusId = resolvedStatusRecord.id;
+    }
+
+    // Optional Linked Accomplishment (publication-consent guard)
+    if (!isUpdate || Object.prototype.hasOwnProperty.call(body, 'accomplishmentId')) {
+        hasAccomplishmentIdField = true;
+        const rawAccId = body.accomplishmentId;
+        if (rawAccId === undefined || rawAccId === null) {
+            data.accomplishmentId = null;
+        } else if (typeof rawAccId === 'string') {
+            const trimmedAccId = rawAccId.trim();
+            if (trimmedAccId.length === 0) {
+                data.accomplishmentId = null;
+            } else {
+                await assertConsentedAccomplishment(tx, trimmedAccId);
+                data.accomplishmentId = trimmedAccId;
+            }
+        } else {
+            throw new HallOfFameHttpError(400, 'accomplishmentId must be a string or null.');
+        }
+    }
+
+    return { data, resolvedStatusRecord, hasAccomplishmentIdField };
+}
+
+// Admin GET Consented Accomplishments for Hall of Fame picker
+app.get('/api/admin/accomplishments/consented', authenticateAdminToken, async (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    try {
+        const hasPage = req.query._page !== undefined;
+        const hasPerPage = req.query._per_page !== undefined;
+        const hasLimit = req.query._limit !== undefined;
+        const page = hasPage ? parsePositiveIntParam(req.query._page) : undefined;
+        const perPage = hasPerPage
+            ? parsePositiveIntParam(req.query._per_page)
+            : (hasLimit ? parsePositiveIntParam(req.query._limit) : undefined);
+
+        if ((hasPage && Number.isNaN(page)) || (hasPerPage && Number.isNaN(perPage)) || (!hasPerPage && hasLimit && Number.isNaN(perPage))) {
+            return res.status(400).json({ error: 'Invalid pagination parameters: _page, _per_page, and _limit must be positive integers' });
+        }
+        if (hasPerPage && hasLimit && Number.isNaN(parsePositiveIntParam(req.query._limit))) {
+            return res.status(400).json({ error: 'Invalid pagination parameter: _limit must be a positive integer' });
+        }
+
+        const rawSearch = typeof req.query.search === 'string'
+            ? req.query.search
+            : (typeof req.query.q === 'string' ? req.query.q : '');
+        const trimmedSearch = rawSearch.trim();
+
+        const baseConsentWhere = {
+            publicationConsent: { in: ['full_name', 'general_terms'] }
+        };
+
+        const where = trimmedSearch
+            ? {
+                AND: [
+                    baseConsentWhere,
+                    {
+                        OR: [
+                            { title: { contains: trimmedSearch } },
+                            { examName: { contains: trimmedSearch } },
+                            { category: { categoryName: { contains: trimmedSearch } } },
+                            { user: { profile: { userName: { contains: trimmedSearch } } } },
+                            { user: { profile: { degree: { degreeAbbr: { contains: trimmedSearch } } } } }
+                        ]
+                    }
+                ]
+            }
+            : baseConsentWhere;
+
+        const orderBy = [{ submittedAt: 'desc' }];
+        const isPaginated = page !== undefined && perPage !== undefined;
+
+        if (isPaginated) {
+            const skip = (page - 1) * perPage;
+            const [items, totalItems] = await Promise.all([
+                prisma.accomplishment.findMany({
+                    where,
+                    orderBy,
+                    skip,
+                    take: perPage,
+                    select: adminConsentedAccomplishmentSelect
+                }),
+                prisma.accomplishment.count({ where })
+            ]);
+            const totalPages = Math.ceil(totalItems / perPage);
+            return res.json({
+                first: 1,
+                prev: page > 1 ? page - 1 : null,
+                next: page < totalPages ? page + 1 : null,
+                last: totalPages,
+                pages: totalPages,
+                items: totalItems,
+                data: items
+            });
+        }
+
+        const [items, totalItems] = await Promise.all([
+            prisma.accomplishment.findMany({
+                where,
+                orderBy,
+                ...(perPage !== undefined ? { take: perPage } : {}),
+                select: adminConsentedAccomplishmentSelect
+            }),
+            prisma.accomplishment.count({ where })
+        ]);
+
+        return res.json({
+            items: totalItems,
+            data: items
+        });
+    } catch (error) {
+        console.error('Failed to fetch consented accomplishments:', error);
+        return res.status(500).json({ error: 'Failed to fetch consented accomplishments' });
+    }
+});
+
+// Admin GET Hall of Fame entries (with SQLite FTS5 BM25 searchContent)
+app.get('/api/admin/hall-of-fame', authenticateAdminToken, async (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    try {
+        const hasPage = req.query._page !== undefined;
+        const hasPerPage = req.query._per_page !== undefined;
+        const hasLimit = req.query._limit !== undefined;
+        const page = hasPage ? parsePositiveIntParam(req.query._page) : undefined;
+        const perPage = hasPerPage
+            ? parsePositiveIntParam(req.query._per_page)
+            : (hasLimit ? parsePositiveIntParam(req.query._limit) : undefined);
+
+        if ((hasPage && Number.isNaN(page)) || (hasPerPage && Number.isNaN(perPage)) || (!hasPerPage && hasLimit && Number.isNaN(perPage))) {
+            return res.status(400).json({ error: 'Invalid pagination parameters: _page, _per_page, and _limit must be positive integers' });
+        }
+        if (hasPerPage && hasLimit && Number.isNaN(parsePositiveIntParam(req.query._limit))) {
+            return res.status(400).json({ error: 'Invalid pagination parameter: _limit must be a positive integer' });
+        }
+
+        const whereValidationError = validateWhereQueryParam(req.query._where);
+        if (whereValidationError) {
+            return res.status(400).json({ error: whereValidationError });
+        }
+
+        const parseQuery = { ...req.query };
+        delete parseQuery.searchContent;
+
+        const where = parseWhere(parseQuery, 'hallOfFame');
+        const explicitOrderBy = normalizeAdminHallOfFameOrderBy(parseSort(req.query._sort));
+        const isPaginated = page !== undefined && perPage !== undefined;
+
+        const rawSearchContent = typeof req.query.searchContent === 'string'
+            ? req.query.searchContent
+            : (Array.isArray(req.query.searchContent) ? String(req.query.searchContent[0] ?? '') : '');
+        const trimmedSearchContent = rawSearchContent.trim();
+
+        if (trimmedSearchContent.length > 0) {
+            const ftsMatchQuery = buildFts5ColumnQuery('content', trimmedSearchContent);
+            if (!ftsMatchQuery) {
+                return res.json(buildAdminHallOfFameListPayload([], 0, { page, perPage }));
+            }
+
+            await ensureHallOfFameFtsReady();
+            const ftsRows = await basePrisma.$queryRawUnsafe(
+                'SELECT id, bm25(HallOfFameFts) AS score FROM HallOfFameFts WHERE HallOfFameFts MATCH ? ORDER BY score ASC',
+                ftsMatchQuery
+            );
+
+            if (!Array.isArray(ftsRows) || ftsRows.length === 0) {
+                return res.json(buildAdminHallOfFameListPayload([], 0, { page, perPage }));
+            }
+
+            const rankedIds = ftsRows.map((row) => String(row.id));
+            const combinedWhere = Object.keys(where).length > 0
+                ? { AND: [where, { id: { in: rankedIds } }] }
+                : { id: { in: rankedIds } };
+
+            if (explicitOrderBy) {
+                if (isPaginated) {
+                    const skip = (page - 1) * perPage;
+                    const [items, totalItems] = await Promise.all([
+                        prisma.hallOfFame.findMany({
+                            where: combinedWhere,
+                            orderBy: explicitOrderBy,
+                            skip,
+                            take: perPage,
+                            include: adminHallOfFameInclude
+                        }),
+                        prisma.hallOfFame.count({ where: combinedWhere })
+                    ]);
+                    return res.json(buildAdminHallOfFameListPayload(items, totalItems, { page, perPage }));
+                }
+                const [items, totalItems] = await Promise.all([
+                    prisma.hallOfFame.findMany({
+                        where: combinedWhere,
+                        orderBy: explicitOrderBy,
+                        ...(perPage !== undefined ? { take: perPage } : {}),
+                        include: adminHallOfFameInclude
+                    }),
+                    prisma.hallOfFame.count({ where: combinedWhere })
+                ]);
+                return res.json(buildAdminHallOfFameListPayload(items, totalItems, { page, perPage }));
+            }
+
+            // Preserve BM25 relevance order when no explicit column sort overrides it
+            const rankIndex = new Map(rankedIds.map((id, idx) => [id, idx]));
+            const matchingIdRows = await prisma.hallOfFame.findMany({
+                where: combinedWhere,
+                select: { id: true }
+            });
+            const orderedMatchedIds = matchingIdRows
+                .map((row) => row.id)
+                .sort((a, b) => (rankIndex.get(a) ?? Number.MAX_SAFE_INTEGER) - (rankIndex.get(b) ?? Number.MAX_SAFE_INTEGER));
+
+            const totalItems = orderedMatchedIds.length;
+            let pageIds;
+            if (isPaginated) {
+                const skip = (page - 1) * perPage;
+                pageIds = orderedMatchedIds.slice(skip, skip + perPage);
+            } else if (perPage !== undefined) {
+                pageIds = orderedMatchedIds.slice(0, perPage);
+            } else {
+                pageIds = orderedMatchedIds;
+            }
+
+            if (pageIds.length === 0) {
+                return res.json(buildAdminHallOfFameListPayload([], totalItems, { page, perPage }));
+            }
+
+            const hydrated = await prisma.hallOfFame.findMany({
+                where: { id: { in: pageIds } },
+                include: adminHallOfFameInclude
+            });
+            const hydratedById = new Map(hydrated.map((entry) => [entry.id, entry]));
+            const orderedItems = pageIds.map((id) => hydratedById.get(id)).filter(Boolean);
+
+            return res.json(buildAdminHallOfFameListPayload(orderedItems, totalItems, { page, perPage }));
+        }
+
+        const orderBy = explicitOrderBy || [{ createdAt: 'desc' }];
+
+        if (isPaginated) {
+            const skip = (page - 1) * perPage;
+            const [items, totalItems] = await Promise.all([
+                prisma.hallOfFame.findMany({
+                    where,
+                    orderBy,
+                    skip,
+                    take: perPage,
+                    include: adminHallOfFameInclude
+                }),
+                prisma.hallOfFame.count({ where })
+            ]);
+            return res.json(buildAdminHallOfFameListPayload(items, totalItems, { page, perPage }));
+        }
+
+        const [items, totalItems] = await Promise.all([
+            prisma.hallOfFame.findMany({
+                where,
+                orderBy,
+                ...(perPage !== undefined ? { take: perPage } : {}),
+                include: adminHallOfFameInclude
+            }),
+            prisma.hallOfFame.count({ where })
+        ]);
+        return res.json(buildAdminHallOfFameListPayload(items, totalItems, { page, perPage }));
+    } catch (error) {
+        console.error('Failed to fetch admin Hall of Fame entries:', error);
+        if (
+            error.name === 'PrismaClientValidationError' ||
+            error.code?.startsWith('P20') ||
+            (error.name === 'PrismaClientUnknownRequestError' && /skip|take|AssertionError|out of range|overflow/i.test(error.message || ''))
+        ) {
+            return res.status(400).json({ error: `Invalid query parameters: ${error.message}` });
+        }
+        return res.status(500).json({ error: 'Failed to fetch admin Hall of Fame entries' });
+    }
+});
+
+// Admin POST Hall of Fame entry
+app.post('/api/admin/hall-of-fame', authenticateAdminToken, contentLimiter, async (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    try {
+        await ensureHallOfFameFtsReady();
+        const effectiveAdminId = getAdminId(req);
+
+        const { created, achievementCreated } = await basePrisma.$transaction(async (tx) => {
+            const { data, resolvedStatusRecord } = await resolveHallOfFamePayload(tx, req.body, { isUpdate: false });
+            const entry = await tx.hallOfFame.create({
+                data: {
+                    ...data,
+                    adminId: effectiveAdminId || null,
+                    reviewDate: new Date(),
+                },
+                include: adminHallOfFameInclude
+            });
+
+            let createdAchievement = false;
+            if (resolvedStatusRecord?.statusName === 'Approved' && entry.accomplishmentId) {
+                const awardRes = await awardHallOfFameAchievement(tx, entry.accomplishmentId, entry.id);
+                createdAchievement = Boolean(awardRes?.achievementCreated);
+            }
+
+            return { created: entry, achievementCreated: createdAchievement };
+        });
+
+        invalidateFeedCache('hallOfFame');
+        if (achievementCreated) {
+            invalidateFeedCache('achievement');
+        }
+
+        return res.status(201).json(formatAdminHallOfFame(created));
+    } catch (error) {
+        if (error instanceof HallOfFameHttpError) {
+            return res.status(error.statusCode).json({ error: error.message });
+        }
+        console.error('Failed to create Hall of Fame entry:', error);
+        return res.status(500).json({ error: 'Failed to create Hall of Fame entry' });
+    }
+});
+
+// Admin PATCH / PUT Hall of Fame entry
+const handleAdminUpdateHallOfFame = async (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    try {
+        await ensureHallOfFameFtsReady();
+        const { id } = req.params;
+        const effectiveAdminId = getAdminId(req);
+
+        const result = await basePrisma.$transaction(async (tx) => {
+            const existing = await tx.hallOfFame.findUnique({
+                where: { id },
+                include: { status: true }
+            });
+            if (!existing) return null;
+
+            const { data, resolvedStatusRecord } = await resolveHallOfFamePayload(tx, req.body, { isUpdate: true });
+            const effectiveStatusName = resolvedStatusRecord?.statusName || existing.status?.statusName;
+            const effectiveAccomplishmentId = Object.prototype.hasOwnProperty.call(data, 'accomplishmentId')
+                ? data.accomplishmentId
+                : existing.accomplishmentId;
+
+            // Defensive consent check whenever resulting entry is Approved with a linked accomplishment
+            if (effectiveStatusName === 'Approved' && effectiveAccomplishmentId) {
+                await assertConsentedAccomplishment(tx, effectiveAccomplishmentId);
+            }
+
+            const updateData = {
+                ...data,
+                reviewDate: new Date(),
+                ...(effectiveAdminId ? { adminId: effectiveAdminId } : {}),
+            };
+
+            const updated = await tx.hallOfFame.update({
+                where: { id },
+                data: updateData,
+                include: adminHallOfFameInclude
+            });
+
+            let createdAchievement = false;
+            if (updated.status?.statusName === 'Approved' && updated.accomplishmentId) {
+                const awardRes = await awardHallOfFameAchievement(tx, updated.accomplishmentId, updated.id);
+                createdAchievement = Boolean(awardRes?.achievementCreated);
+            }
+
+            return { updated, achievementCreated: createdAchievement };
+        });
+
+        if (!result) {
+            return res.status(404).json({ error: 'Hall of Fame entry not found' });
+        }
+
+        invalidateFeedCache('hallOfFame');
+        if (result.achievementCreated) {
+            invalidateFeedCache('achievement');
+        }
+
+        return res.json(formatAdminHallOfFame(result.updated));
+    } catch (error) {
+        if (error instanceof HallOfFameHttpError) {
+            return res.status(error.statusCode).json({ error: error.message });
+        }
+        console.error('Failed to update Hall of Fame entry:', error);
+        return res.status(500).json({ error: 'Failed to update Hall of Fame entry' });
+    }
+};
+app.patch('/api/admin/hall-of-fame/:id', authenticateAdminToken, handleAdminUpdateHallOfFame);
+app.put('/api/admin/hall-of-fame/:id', authenticateAdminToken, handleAdminUpdateHallOfFame);
+
+// Admin Update Hall of Fame status
+const handleAdminUpdateHallOfFameStatus = async (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    try {
+        const { id } = req.params;
+        const { status, statusName, contentStatusId, adminNotes } = req.body || {};
+        const statusInput = contentStatusId ?? status ?? statusName;
+
+        if (!statusInput || !String(statusInput).trim()) {
+            return res.status(400).json({ error: 'Target content status is required.' });
+        }
+        if (adminNotes !== undefined && adminNotes !== null && typeof adminNotes !== 'string') {
+            return res.status(400).json({ error: 'adminNotes must be a string or null.' });
+        }
+        if (typeof adminNotes === 'string' && adminNotes.trim().length > 1000) {
+            return res.status(400).json({ error: 'adminNotes must be 1000 characters or fewer.' });
+        }
+
+        const effectiveAdminId = getAdminId(req);
+
+        const result = await basePrisma.$transaction(async (tx) => {
+            const targetStatus = await resolveContentStatusInput(tx, statusInput);
+            const existing = await tx.hallOfFame.findUnique({
+                where: { id },
+                include: { status: true }
+            });
+            if (!existing) return null;
+
+            if (targetStatus.statusName === 'Approved' && existing.accomplishmentId) {
+                await assertConsentedAccomplishment(tx, existing.accomplishmentId);
+            }
+
+            const updateData = {
+                contentStatusId: targetStatus.id,
+                reviewDate: new Date(),
+                ...(effectiveAdminId ? { adminId: effectiveAdminId } : {}),
+            };
+            if (adminNotes !== undefined) {
+                updateData.adminNotes = adminNotes && adminNotes.trim() ? adminNotes.trim() : null;
+            }
+
+            const updated = await tx.hallOfFame.update({
+                where: { id },
+                data: updateData,
+                include: adminHallOfFameInclude
+            });
+
+            let createdAchievement = false;
+            if (targetStatus.statusName === 'Approved' && updated.accomplishmentId) {
+                const awardRes = await awardHallOfFameAchievement(tx, updated.accomplishmentId, updated.id);
+                createdAchievement = Boolean(awardRes?.achievementCreated);
+            }
+
+            return { updated, achievementCreated: createdAchievement };
+        });
+
+        if (!result) {
+            return res.status(404).json({ error: 'Hall of Fame entry not found' });
+        }
+
+        invalidateFeedCache('hallOfFame');
+        if (result.achievementCreated) {
+            invalidateFeedCache('achievement');
+        }
+
+        return res.json(formatAdminHallOfFame(result.updated));
+    } catch (error) {
+        if (error instanceof HallOfFameHttpError) {
+            return res.status(error.statusCode).json({ error: error.message });
+        }
+        console.error('Failed to update Hall of Fame status:', error);
+        return res.status(500).json({ error: 'Failed to update Hall of Fame status' });
+    }
+};
+app.patch('/api/admin/hall-of-fame/:id/status', authenticateAdminToken, handleAdminUpdateHallOfFameStatus);
+app.post('/api/admin/hall-of-fame/:id/status', authenticateAdminToken, handleAdminUpdateHallOfFameStatus);
+app.put('/api/admin/hall-of-fame/:id/status', authenticateAdminToken, handleAdminUpdateHallOfFameStatus);
 
 const ADMIN_DASHBOARD_CACHE_TTL_MS = 20 * 1000;
 let adminDashboardStatsCache = null;
@@ -5521,4 +6277,4 @@ if (CLASSIFIER_INTERVAL_MINUTES > 0) {
     console.log(`[Classifier] CLASSIFIER_INTERVAL_MINUTES is ${CLASSIFIER_INTERVAL_MINUTES} (<= 0). Classification and auto-registration logic are disabled.`);
 }
 
-export { autoApprovePendingUsers, classifyPendingBulletins, runClassifierTasks };
+export { autoApprovePendingUsers, classifyPendingBulletins, runClassifierTasks, sanitizeFts5Query, awardHallOfFameAchievement };

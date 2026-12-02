@@ -308,3 +308,32 @@ export function parseWhere(query, modelName) {
         }
         return parsed.length > 0 ? parsed : undefined;
     }
+
+const FTS5_RESERVED_OPERATORS = new Set(['AND', 'OR', 'NOT', 'NEAR']);
+
+export function sanitizeFts5Query(raw, { maxLength = 150, maxTokens = 8 } = {}) {
+    if (typeof raw !== 'string') return '';
+    const truncated = raw.trim().slice(0, maxLength);
+    if (!truncated) return '';
+
+    const withoutNearProximity = truncated.replace(/\bNEAR\s*\/\s*\d+\b/gi, ' ');
+    const cleaned = withoutNearProximity.replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+    if (!cleaned) return '';
+
+    const tokens = cleaned
+        .split(/\s+/)
+        .filter((token) => token.length > 0 && !FTS5_RESERVED_OPERATORS.has(token))
+        .slice(0, maxTokens);
+
+    if (tokens.length === 0) return '';
+    return tokens.map((token) => `"${token}"*`).join(' ');
+}
+
+export function buildFts5ColumnQuery(column, raw, options) {
+    if (typeof column !== 'string' || !/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(column)) {
+        return '';
+    }
+    const sanitized = sanitizeFts5Query(raw, options);
+    if (!sanitized) return '';
+    return `${column} : (${sanitized})`;
+}

@@ -313,6 +313,14 @@
             "achievementDescription": "User has been verified.",
             "achievementIcon": "Gear",
             "id": "8Y9aHvzWQn"
+        },
+        {
+            "achievementCategory": 10002,
+            "achievementTier": 1,
+            "achievementTitle": "Hall of Fame",
+            "achievementDescription": "Featured in the SEA Alumni Association Hall of Fame.",
+            "achievementIcon": "Trophy",
+            "id": "hofAch1002"
         }
     ],
     "accomplishmentStatuses": [

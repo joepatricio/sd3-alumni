@@ -214,6 +214,28 @@ function assignIds<T extends { id?: string }>(
   });
 }
 
+const HALL_OF_FAME_ACHIEVEMENT = {
+  id: 'hofAch1002',
+  achievementCategory: 10002,
+  achievementTier: 1,
+  achievementTitle: 'Hall of Fame',
+  achievementDescription: 'Featured in the SEA Alumni Association Hall of Fame.',
+  achievementIcon: 'Trophy',
+};
+
+function withCanonicalAchievements(achievements: NonNullable<DbRawSchema['achievements']>) {
+  const list = achievements.map(x => ({ ...x }));
+  const hasHallOfFame = list.some(
+    a =>
+      a.achievementCategory === HALL_OF_FAME_ACHIEVEMENT.achievementCategory &&
+      a.achievementTier === HALL_OF_FAME_ACHIEVEMENT.achievementTier
+  );
+  if (!hasHallOfFame) {
+    list.push({ ...HALL_OF_FAME_ACHIEVEMENT });
+  }
+  return list;
+}
+
 async function main() {
   const dbPath = path.resolve('db.json');
   const rawData = fs.readFileSync(dbPath, 'utf8');
@@ -370,7 +392,7 @@ async function main() {
       }
     }
 
-    for (const ach of assignIds((db.achievements || []).map(x => ({ ...x })), [], 'achievementId')) {
+    for (const ach of assignIds(withCanonicalAchievements(db.achievements || []), [], 'achievementId')) {
       const existing = await prisma.achievement.findFirst({
         where: {
           OR: [
@@ -647,7 +669,7 @@ async function main() {
   }
 
   const achievements = assignIds(
-    (db.achievements || []).map(a => ({ ...a })),
+    withCanonicalAchievements(db.achievements || []),
     [(db.userAchievements || []) as unknown as Record<string, unknown>[]],
     'achievementId'
   );

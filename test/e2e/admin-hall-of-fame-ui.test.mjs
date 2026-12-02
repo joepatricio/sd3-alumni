@@ -1,21 +1,89 @@
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import Database from 'better-sqlite3';
 import jwt from 'jsonwebtoken';
-import { startTestEnv } from '../helpers/server.mjs';
+import { REPO_ROOT, startTestEnv } from '../helpers/server.mjs';
 import { launchBrowser, createTrackedPage } from '../helpers/browser.mjs';
 import { getFirstAdmin, mintAdminToken, authenticateAdminPage } from '../helpers/auth.mjs';
 import { installCsvDownloadCapture, captureCsvDownload } from '../helpers/csv.mjs';
 import { checkDocumentOverflow } from '../helpers/layout.mjs';
 
+function assertNotRepoDb(dbPath) {
+    const normalize = (p) => {
+        let resolved = path.resolve(p);
+        if (fs.existsSync(resolved)) {
+            try {
+                resolved = fs.realpathSync.native(resolved);
+            } catch {
+                // fallback
+            }
+        }
+        return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    };
+    const target = normalize(dbPath);
+    if (target === normalize(path.join(REPO_ROOT, 'dev.db')) || target === normalize(path.join(REPO_ROOT, 'prisma', 'dev.db'))) {
+        throw new Error(`Refusing to mutate repository database: ${dbPath}`);
+    }
+}
+
+function seedTempConsentedAccomplishment(dbPath, adminId) {
+    assertNotRepoDb(dbPath);
+    const db = new Database(dbPath);
+    try {
+        const user = db.prepare(`
+            SELECT u.id, p.userName
+            FROM User u
+            JOIN Profile p ON p.userId = u.id
+            JOIN UserStatus us ON us.id = u.userStatusId
+            WHERE us.statusName IN ('Regular', 'Official')
+            ORDER BY u.id ASC
+            LIMIT 1
+        `).get();
+        assert.ok(user, 'Expected an active Regular/Official user in temp DB');
+
+        const status = db.prepare("SELECT id FROM AccomplishmentStatus WHERE statusName = 'Verified' LIMIT 1").get()
+            || db.prepare('SELECT id FROM AccomplishmentStatus LIMIT 1').get();
+        const category = db.prepare('SELECT id FROM AccomplishmentCategory LIMIT 1').get();
+        assert.ok(status && category, 'Expected AccomplishmentStatus and AccomplishmentCategory rows');
+
+        const consentedId = 'ui-e2e-consented-acc-1';
+        const internalId = 'ui-e2e-internal-acc-2';
+        db.prepare('DELETE FROM HallOfFame').run();
+        const insertAcc = db.prepare(`
+            INSERT INTO Accomplishment (
+                id, userId, accomplishmentStatusId, accomplishmentCategoryId, submissionBatchId,
+                title, details, submittedAt, reviewDate, adminId, publicationConsent, isBoardExam
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+        insertAcc.run(
+            consentedId, user.id, status.id, category.id, 'ui-e2e-batch-1',
+            'UI E2E Consented Solar Research Award', 'Solar microgrid breakthrough',
+            '2026-04-10T08:00:00.000Z', '2026-04-11T08:00:00.000Z', adminId, 'full_name', 0
+        );
+        insertAcc.run(
+            internalId, user.id, status.id, category.id, 'ui-e2e-batch-2',
+            'UI E2E Secret Internal Record', 'Internal only',
+            '2026-04-10T08:00:00.000Z', '2026-04-11T08:00:00.000Z', adminId, 'internal_only', 0
+        );
+        return { userId: String(user.id), userName: String(user.userName), consentedId, internalId };
+    } finally {
+        db.close();
+    }
+}
+
 let env;
 let browser;
 let adminToken;
+let seededFixture;
 
 before(async () => {
     env = await startTestEnv({ copyDb: true });
     const admin = getFirstAdmin(env.tempDbPath);
     assert.ok(admin, 'Expected at least one Admin row in copied test DB');
     adminToken = mintAdminToken({ id: admin.id, username: admin.username, jwtSecret: env.jwtSecret });
+    seededFixture = seedTempConsentedAccomplishment(env.tempDbPath, admin.id);
     browser = await launchBrowser();
 });
 
@@ -28,16 +96,16 @@ after(async () => {
     }
 });
 
-test('Milestone 4 Admin Hall of Fame API stubs enforce auth and return expected stub contracts', async (t) => {
-    await t.test('unauthenticated requests to all 5 stub routes are rejected with 401', async () => {
+test('Milestone 4 Admin Hall of Fame APIs enforce auth and return live backend contracts', async (t) => {
+    await t.test('unauthenticated requests to all 5 admin routes are rejected with 401', async () => {
         const checks = [
             ['GET', '/api/admin/hall-of-fame'],
             ['POST', '/api/admin/hall-of-fame'],
-            ['PATCH', '/api/admin/hall-of-fame/hof-stub-1'],
-            ['PUT', '/api/admin/hall-of-fame/hof-stub-1'],
-            ['PATCH', '/api/admin/hall-of-fame/hof-stub-1/status'],
-            ['POST', '/api/admin/hall-of-fame/hof-stub-1/status'],
-            ['PUT', '/api/admin/hall-of-fame/hof-stub-1/status'],
+            ['PATCH', '/api/admin/hall-of-fame/hof-probe-1'],
+            ['PUT', '/api/admin/hall-of-fame/hof-probe-1'],
+            ['PATCH', '/api/admin/hall-of-fame/hof-probe-1/status'],
+            ['POST', '/api/admin/hall-of-fame/hof-probe-1/status'],
+            ['PUT', '/api/admin/hall-of-fame/hof-probe-1/status'],
             ['GET', '/api/admin/accomplishments/consented'],
         ];
 
@@ -51,7 +119,7 @@ test('Milestone 4 Admin Hall of Fame API stubs enforce auth and return expected 
         }
     });
 
-    await t.test('regular non-admin user tokens are rejected with 403 on all 5 stub routes', async () => {
+    await t.test('regular non-admin user tokens are rejected with 403 on all 5 admin routes', async () => {
         const regularUserToken = jwt.sign(
             { id: 'regular-user-probe', role: 'user' },
             env.jwtSecret,
@@ -60,11 +128,11 @@ test('Milestone 4 Admin Hall of Fame API stubs enforce auth and return expected 
         const checks = [
             ['GET', '/api/admin/hall-of-fame'],
             ['POST', '/api/admin/hall-of-fame'],
-            ['PATCH', '/api/admin/hall-of-fame/hof-stub-1'],
-            ['PUT', '/api/admin/hall-of-fame/hof-stub-1'],
-            ['PATCH', '/api/admin/hall-of-fame/hof-stub-1/status'],
-            ['POST', '/api/admin/hall-of-fame/hof-stub-1/status'],
-            ['PUT', '/api/admin/hall-of-fame/hof-stub-1/status'],
+            ['PATCH', '/api/admin/hall-of-fame/hof-probe-1'],
+            ['PUT', '/api/admin/hall-of-fame/hof-probe-1'],
+            ['PATCH', '/api/admin/hall-of-fame/hof-probe-1/status'],
+            ['POST', '/api/admin/hall-of-fame/hof-probe-1/status'],
+            ['PUT', '/api/admin/hall-of-fame/hof-probe-1/status'],
             ['GET', '/api/admin/accomplishments/consented'],
         ];
 
@@ -81,58 +149,29 @@ test('Milestone 4 Admin Hall of Fame API stubs enforce auth and return expected 
         }
     });
 
-    await t.test('authenticated GET stubs return 200 empty stub payloads with X-API-Stub header', async () => {
+    await t.test('authenticated GET routes return live payloads without X-API-Stub headers', async () => {
         const authHeaders = { Authorization: `Bearer ${adminToken}` };
 
         const hofRes = await fetch(`${env.apiUrl}/api/admin/hall-of-fame?_page=1&_per_page=20&searchContent=topnotcher`, {
             headers: authHeaders,
         });
         assert.equal(hofRes.status, 200);
-        assert.equal(hofRes.headers.get('x-api-stub'), 'true');
+        assert.equal(hofRes.headers.get('x-api-stub'), null);
         assert.equal(hofRes.headers.get('cache-control'), 'private, no-store');
         const hofJson = await hofRes.json();
-        assert.equal(hofJson.stub, true);
-        assert.equal(hofJson.items, 0);
-        assert.deepEqual(hofJson.data, []);
+        assert.equal(hofJson.stub, undefined);
+        assert.ok(Array.isArray(hofJson.data));
 
         const consentedRes = await fetch(`${env.apiUrl}/api/admin/accomplishments/consented`, {
             headers: authHeaders,
         });
         assert.equal(consentedRes.status, 200);
-        assert.equal(consentedRes.headers.get('x-api-stub'), 'true');
+        assert.equal(consentedRes.headers.get('x-api-stub'), null);
         assert.equal(consentedRes.headers.get('cache-control'), 'private, no-store');
         const consentedJson = await consentedRes.json();
-        assert.equal(consentedJson.stub, true);
-        assert.equal(consentedJson.items, 0);
-        assert.deepEqual(consentedJson.data, []);
-    });
-
-    await t.test('authenticated write stubs return 501 Not Implemented with X-API-Stub header', async () => {
-        const headers = {
-            Authorization: `Bearer ${adminToken}`,
-            'Content-Type': 'application/json',
-        };
-        const writeChecks = [
-            ['POST', '/api/admin/hall-of-fame', { title: 'Test', content: 'Test content body' }],
-            ['PATCH', '/api/admin/hall-of-fame/hof-stub-1', { title: 'Updated' }],
-            ['PUT', '/api/admin/hall-of-fame/hof-stub-1', { title: 'Updated' }],
-            ['PATCH', '/api/admin/hall-of-fame/hof-stub-1/status', { status: 'Approved' }],
-            ['POST', '/api/admin/hall-of-fame/hof-stub-1/status', { status: 'Approved' }],
-            ['PUT', '/api/admin/hall-of-fame/hof-stub-1/status', { status: 'Approved' }],
-        ];
-
-        for (const [method, endpoint, body] of writeChecks) {
-            const res = await fetch(`${env.apiUrl}${endpoint}`, {
-                method,
-                headers,
-                body: JSON.stringify(body),
-            });
-            assert.equal(res.status, 501, `${method} ${endpoint} should return 501`);
-            assert.equal(res.headers.get('x-api-stub'), 'true');
-            const payload = await res.json();
-            assert.equal(payload.stub, true);
-            assert.match(payload.error, /Milestone 4 API stub/i);
-        }
+        assert.equal(consentedJson.stub, undefined);
+        assert.ok(consentedJson.data.some((item) => item.id === seededFixture.consentedId));
+        assert.ok(!consentedJson.data.some((item) => item.id === seededFixture.internalId));
     });
 });
 
@@ -164,7 +203,7 @@ test('Admin Hall of Fame UI: navigation, filters, modal, table customization & B
             await page.waitForFunction(
                 () =>
                     document.querySelector('h1')?.textContent?.trim() === 'Hall of Fame Management' &&
-                    document.body.innerText.includes('Milestone 4 API Stub Active'),
+                    document.body.innerText.includes('Degree Program'),
                 { timeout: 20000 }
             );
 
@@ -185,7 +224,7 @@ test('Admin Hall of Fame UI: navigation, filters, modal, table customization & B
                 };
             });
 
-            assert.equal(uiState.hasStubBanner, true, 'Stub notice banner should appear when stub: true');
+            assert.equal(uiState.hasStubBanner, false, 'Stub notice banner must not render once live backend is active');
             assert.equal(uiState.hasAccountScope, false, 'Account Scope filter must be hidden on AdminHallOfFame');
             assert.equal(uiState.hasDegreeProgramFilter, true, 'Degree Program filter label should render');
             assert.deepEqual(uiState.tabs, ['All', 'For Review', 'Pending', 'Flagged', 'Approved', 'Rejected', 'Archived']);
@@ -439,7 +478,7 @@ test('Admin Hall of Fame UI: navigation, filters, modal, table customization & B
                 { timeout: 5000 }
             );
 
-            // Submit against live 501 stub and confirm graceful error toast without crash
+            // Submit with mocked non-existent accomplishmentId -> live API returns 400 with clear error toast
             await page.type('[role="dialog"] input[name="title"]', 'New Hall of Fame Feature');
             await page.type('[role="dialog"] textarea[name="content"]', 'Detailed description of an alumni achievement.');
             const postPromise = page.waitForResponse(
@@ -451,16 +490,16 @@ test('Admin Hall of Fame UI: navigation, filters, modal, table customization & B
                 submitBtn?.click();
             });
             const postRes = await postPromise;
-            assert.equal(postRes.status(), 501);
+            assert.equal(postRes.status(), 400);
 
             await page.waitForFunction(
-                () => document.body.innerText.includes('Milestone 4 API stub'),
+                () => document.body.innerText.includes('Referenced accomplishment not found'),
                 { timeout: 5000 }
             );
 
             tracked.assertNoErrors({
-                allowStatuses: [501],
-                ignoreConsolePatterns: [/501/, /Failed to save Hall of Fame entry/],
+                allowStatuses: [400],
+                ignoreConsolePatterns: [/400/, /Failed to save Hall of Fame entry/],
             });
         } finally {
             await page.close();
@@ -750,8 +789,8 @@ test('Admin Hall of Fame UI: navigation, filters, modal, table customization & B
                 opt?.click();
             });
 
-            // 3a. Submit against live 501 stub -> error toast, dialog stays open
-            const stubStatusPromise = page.waitForResponse(
+            // 3a. Submit against live API for mocked non-existent ID -> 404 error toast, dialog stays open
+            const notFoundStatusPromise = page.waitForResponse(
                 (res) => res.request().method() === 'PATCH' && res.url().includes('/api/admin/hall-of-fame/hof-review-1/status'),
                 { timeout: 10000 }
             );
@@ -761,11 +800,11 @@ test('Admin Hall of Fame UI: navigation, filters, modal, table customization & B
                 );
                 btn?.click();
             });
-            const stubStatusRes = await stubStatusPromise;
-            assert.equal(stubStatusRes.status(), 501);
-            await page.waitForFunction(() => document.body.innerText.includes('Milestone 4 API stub'), { timeout: 5000 });
+            const notFoundStatusRes = await notFoundStatusPromise;
+            assert.equal(notFoundStatusRes.status(), 404);
+            await page.waitForFunction(() => document.body.innerText.includes('Hall of Fame entry not found'), { timeout: 5000 });
             const dialogStillOpen = await page.evaluate(() => Boolean(document.querySelector('[role="dialog"]')));
-            assert.equal(dialogStillOpen, true, 'Status modal should stay open when PATCH fails with 501');
+            assert.equal(dialogStillOpen, true, 'Status modal should stay open when PATCH fails with 404');
 
             // 3b. Now allow PATCH 200 -> row must be removed from For Review tab
             patchStatusShouldSucceed = true;
@@ -782,9 +821,125 @@ test('Admin Hall of Fame UI: navigation, filters, modal, table customization & B
             );
 
             tracked.assertNoErrors({
-                allowStatuses: [501],
-                ignoreConsolePatterns: [/501/, /Failed to update status/],
+                allowStatuses: [404],
+                ignoreConsolePatterns: [/404/, /Failed to update status/],
             });
+        } finally {
+            await page.close();
+        }
+    });
+
+    await t.test('full-stack live backend workflow: create linked Hall of Fame entry, BM25 content search, edit, and approve to award achievement', async () => {
+        const tracked = await createTrackedPage(browser, { viewport: { width: 1440, height: 900 } });
+        const { page } = tracked;
+        try {
+            await authenticateAdminPage(page, env.baseUrl, adminToken);
+            await page.goto(`${env.baseUrl}/admin/hall-of-fame`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+            await page.waitForFunction(
+                () => document.querySelector('h1')?.textContent?.trim() === 'Hall of Fame Management',
+                { timeout: 20000 }
+            );
+
+            // Open Create modal and pick the live seeded consented accomplishment (never internal_only)
+            await page.evaluate(() => {
+                const btn = Array.from(document.querySelectorAll('button')).find((b) =>
+                    (b.textContent || '').includes('Create Hall of Fame Entry')
+                );
+                btn?.click();
+            });
+            await page.waitForSelector('[role="dialog"]', { timeout: 10000 });
+            await page.waitForFunction(
+                () => (document.querySelector('[role="dialog"]')?.textContent || '').includes('UI E2E Consented Solar Research Award'),
+                { timeout: 10000 }
+            );
+            const dlgText = await page.evaluate(() => document.querySelector('[role="dialog"]')?.textContent || '');
+            assert.ok(!dlgText.includes('UI E2E Secret Internal Record'), 'Live picker must exclude internal_only accomplishments');
+
+            await page.evaluate(() => {
+                const pickBtn = Array.from(document.querySelectorAll('[role="dialog"] button')).find((b) =>
+                    (b.textContent || '').includes('UI E2E Consented Solar Research Award')
+                );
+                pickBtn?.click();
+            });
+            await page.waitForFunction(
+                () => (document.querySelector('[role="dialog"]')?.textContent || '').includes('Full Name Consent'),
+                { timeout: 5000 }
+            );
+
+            await page.type('[role="dialog"] input[name="title"]', 'Live Full-Stack Solar Microgrid Honor');
+            await page.type(
+                '[role="dialog"] textarea[name="content"]',
+                'Celebrating pioneering photovoltaic microgrid engineering deployed across Visayas islands.'
+            );
+
+            const createResPromise = page.waitForResponse(
+                (res) => res.request().method() === 'POST' && res.url().includes('/api/admin/hall-of-fame'),
+                { timeout: 10000 }
+            );
+            await page.evaluate(() => {
+                const submitBtn = document.querySelector('[role="dialog"] button[type="submit"]');
+                submitBtn?.click();
+            });
+            const createRes = await createResPromise;
+            assert.equal(createRes.status(), 201);
+            await page.waitForFunction(() => !document.querySelector('[role="dialog"]'), { timeout: 10000 });
+
+            // Newly persisted row should render in table
+            await page.waitForFunction(
+                () => document.body.innerText.includes('Live Full-Stack Solar Microgrid Honor'),
+                { timeout: 10000 }
+            );
+
+            // Live FTS5 BM25 content search finds it by content-only word ("photovoltaic")
+            await page.type('input[placeholder="Search by Content (BM25)..."]', 'photovoltaic');
+            await page.evaluate(() => {
+                const btn = Array.from(document.querySelectorAll('button')).find((b) => (b.textContent || '').trim() === 'Submit');
+                btn?.click();
+            });
+            await page.waitForFunction(
+                () => document.querySelectorAll('table tbody tr').length === 1 &&
+                    document.body.innerText.includes('Live Full-Stack Solar Microgrid Honor'),
+                { timeout: 10000 }
+            );
+
+            // Transition status Pending -> Approved via Status modal and confirm Hall of Fame achievement is awarded
+            await page.click('table tbody tr button[title="Click to change status"]');
+            await page.waitForSelector('[role="dialog"]', { timeout: 5000 });
+            await page.evaluate(() => {
+                const trigger = document.querySelector('[role="dialog"] button[role="combobox"]');
+                trigger?.click();
+            });
+            await page.waitForSelector('[role="listbox"] [role="option"]', { timeout: 5000 });
+            await page.evaluate(() => {
+                const opt = Array.from(document.querySelectorAll('[role="listbox"] [role="option"]')).find((o) =>
+                    (o.textContent || '').trim() === 'Approved'
+                );
+                opt?.click();
+            });
+            const statusResPromise = page.waitForResponse(
+                (res) => res.request().method() === 'PATCH' && res.url().includes('/status'),
+                { timeout: 10000 }
+            );
+            await page.evaluate(() => {
+                const btn = Array.from(document.querySelectorAll('[role="dialog"] button')).find((b) =>
+                    (b.textContent || '').trim() === 'Save Changes'
+                );
+                btn?.click();
+            });
+            const statusRes = await statusResPromise;
+            assert.equal(statusRes.status(), 200);
+            await page.waitForFunction(() => !document.querySelector('[role="dialog"]'), { timeout: 10000 });
+
+            // Verify alumnus received Hall of Fame achievement via public userAchievements endpoint
+            const achsRes = await fetch(`${env.apiUrl}/api/userAchievements?userId=${encodeURIComponent(seededFixture.userId)}`);
+            assert.equal(achsRes.status, 200);
+            const achs = await achsRes.json();
+            assert.ok(
+                achs.some((a) => a.achievement?.achievementCategory === 10002 && a.achievement?.achievementTitle === 'Hall of Fame'),
+                'Approving linked Hall of Fame entry through Admin UI should award Hall of Fame achievement'
+            );
+
+            tracked.assertNoErrors();
         } finally {
             await page.close();
         }
