@@ -43,6 +43,17 @@ api.interceptors.request.use(config => {
     }
 
     const headers = config.headers as unknown as Record<string, unknown>;
+    // Let the browser/XHR attach the exact multipart boundary for FormData payloads
+    // (critical on iOS Safari where manual or default Content-Type headers break multipart parsing).
+    if (typeof FormData !== 'undefined' && config.data instanceof FormData) {
+        if (headers?.delete && typeof headers.delete === 'function') {
+            headers.delete('Content-Type');
+        } else if (headers) {
+            delete headers['Content-Type'];
+            delete headers['content-type'];
+        }
+    }
+
     const rawAuth = headers?.Authorization || headers?.authorization;
     const existingAuth = typeof rawAuth === 'string' ? rawAuth : undefined;
     if (existingAuth === 'Bearer null' || existingAuth === 'Bearer undefined') {

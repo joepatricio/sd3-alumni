@@ -362,6 +362,8 @@ export function EditProfileForm({
                             onFileSelect={handleImageSelect}
                             onClear={() => setProfileImageUrl('/images/engineer.png')}
                             placeholderText="Upload a new profile picture"
+                            aspectRatio={1}
+                            cropShape="round"
                         />
                     </div>
 
