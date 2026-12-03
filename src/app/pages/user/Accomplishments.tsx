@@ -167,7 +167,8 @@ const buildFormSchema = (boardCategoryIdRef: React.RefObject<string | null>) =>
             });
         });
 
-type AccomplishmentFormValues = z.infer<ReturnType<typeof buildFormSchema>>;
+type AccomplishmentFormInput = z.input<ReturnType<typeof buildFormSchema>>;
+type AccomplishmentFormValues = z.output<ReturnType<typeof buildFormSchema>>;
 
 export function Accomplishments() {
     const location = useLocation();
@@ -204,7 +205,7 @@ export function Accomplishments() {
         reset,
         setValue,
         formState: { errors },
-    } = useForm<AccomplishmentFormValues>({
+    } = useForm<AccomplishmentFormInput, unknown, AccomplishmentFormValues>({
         resolver: zodResolver(formSchema),
         defaultValues: {
             contactPhone: '',

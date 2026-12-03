@@ -56,8 +56,8 @@ const formSchema = z.object({
         .min(2, { message: 'Title must be at least 2 characters.' })
         .max(200, { message: 'Title must be 200 characters or fewer.' }),
     degreeId: z.string().min(1),
-    readTimeMinutes: z.coerce
-        .number()
+    readTimeMinutes: z
+        .number({ message: 'Read time must be a whole number.' })
         .int({ message: 'Read time must be a whole number.' })
         .min(1, { message: 'Read time must be at least 1 minute.' })
         .max(60, { message: 'Read time cannot exceed 60 minutes.' }),
@@ -469,6 +469,12 @@ export function HallOfFameModal({
                                                 min={1}
                                                 max={60}
                                                 {...field}
+                                                value={Number.isNaN(field.value) ? '' : field.value}
+                                                onChange={(e) =>
+                                                    field.onChange(
+                                                        e.target.value === '' ? Number.NaN : Number(e.target.value)
+                                                    )
+                                                }
                                             />
                                         </FormControl>
                                         <FormMessage />
