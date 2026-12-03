@@ -183,7 +183,7 @@ export function AlumniDirectory() {
                         }}
                         className="text-4xl md:text-5xl font-extrabold tracking-tight mb-3"
                     >
-                        <span className="bg-gradient-to-b from-gray-900 to-gray-600 bg-clip-text text-transparent">
+                        <span className="bg-gradient-to-b from-gray-900 to-gray-600 dark:from-slate-100 dark:to-slate-400 bg-clip-text text-transparent">
                             Welcome to the home of{" "}
                         </span>
                         <span className="bg-gradient-to-r from-brand-primary via-brand-accent to-brand-primary-hover bg-clip-text text-transparent">

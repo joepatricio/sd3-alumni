@@ -99,7 +99,7 @@ export function Achievements() {
                                 return (
                                     <div
                                         key={i}
-                                        className="group bg-gradient-to-br from-white to-gray-50 border border-gray-100 rounded-xl p-6 hover:shadow-md transition-shadow duration-300 flex items-center gap-6"
+                                        className="group bg-gradient-to-br from-white to-gray-50 dark:from-slate-800 dark:to-slate-900 border border-gray-100 rounded-xl p-6 hover:shadow-md transition-shadow duration-300 flex items-center gap-6"
                                     >
                                         <div className="w-16 h-16 rounded-full bg-brand-primary/10 flex items-center justify-center shrink-0 group-hover:bg-brand-primary/20 transition-colors">
                                             <Icon className="w-8 h-8 text-brand-primary" />

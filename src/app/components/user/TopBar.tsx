@@ -3,6 +3,7 @@ import { Link, useLocation } from "react-router-dom";
 import { useState, useEffect, useCallback } from "react";
 import { useAuth } from "@/app/views/auth";
 import { api, unwrapListResponse } from "@/app/views/api";
+import { ThemeToggle } from "@components/ThemeToggle";
 
 interface TopBarProps {
   isMenuOpen: boolean;
@@ -69,7 +70,9 @@ export function TopBar({
           </Link>
         </div>
 
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-3 sm:gap-4">
+          {/* Theme Toggle */}
+          <ThemeToggle variant="topbar" />
           {/* Notifications */}
           {isLoggedIn && (
             <Link

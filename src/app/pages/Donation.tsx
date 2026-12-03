@@ -8,6 +8,7 @@ import { useAuth } from '@/app/views/auth';
 import { formatCurrency } from '@/app/views/formatters';
 import { api } from '@/app/views/api';
 import { customAlphabet } from 'nanoid';
+import { ThemeToggle } from '@components/ThemeToggle';
 
 export function Donation() {
     const { isLoggedIn, session, setSession } = useAuth();
@@ -130,6 +131,10 @@ export function Donation() {
                         <ArrowLeft className="w-4 h-4" />
                         Back to site
                     </Link>
+                </div>
+
+                <div className="absolute top-6 right-4 md:right-8 z-10">
+                    <ThemeToggle variant="topbar" />
                 </div>
 
                 <div className="relative max-w-6xl mx-auto px-4 md:px-8 h-full flex flex-col justify-center text-white">

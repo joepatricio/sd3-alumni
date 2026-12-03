@@ -608,7 +608,7 @@ export function Profile({ isAdminPreview: isAdminPreviewProp = false }: ProfileP
                             </div>
 
                             {(statsData?.donatedAmount ?? 0) > 0 && (
-                                <div className="relative overflow-hidden grid grid-cols-4 items-center gap-4 bg-gradient-to-br from-white to-gray-50/50 rounded-2xl p-6 shadow-sm border border-white transition-all hover:shadow-[0_8px_30px_rgb(0,0,0,0.08)]">
+                                <div className="relative overflow-hidden grid grid-cols-4 items-center gap-4 bg-gradient-to-br from-white to-gray-50/50 dark:from-slate-800 dark:to-slate-900 rounded-2xl p-6 shadow-sm border border-white dark:border-slate-700 transition-all hover:shadow-[0_8px_30px_rgb(0,0,0,0.08)]">
                                     {/* Subtle decorative background element */}
                                     <div className="absolute -top-6 -right-6 w-16 h-16 bg-brand-primary/5 rounded-full blur-3xl" />
                                     <div className="col-span-3 text-left">

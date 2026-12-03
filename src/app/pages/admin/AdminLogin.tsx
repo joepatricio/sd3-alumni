@@ -7,6 +7,7 @@ import { Label } from '@components/ui/label';
 import { Alert, AlertDescription } from '@components/ui/alert';
 import { Lock, User, Loader2 } from 'lucide-react';
 import { api } from '@/app/views/api';
+import { ThemeToggle } from '@components/ThemeToggle';
 
 export function AdminLogin() {
     const [username, setUsername] = useState('');
@@ -32,7 +33,10 @@ export function AdminLogin() {
     };
 
     return (
-        <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
+        <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4 relative">
+            <div className="absolute top-4 right-4">
+                <ThemeToggle variant="surface" />
+            </div>
             <Card className="w-full max-w-md border-none shadow-xl animate-in zoom-in-95 duration-300">
                 <CardHeader className="space-y-2 text-center pb-8 border-b">
                     <div className="mx-auto bg-brand-primary/10 w-16 h-16 rounded-full flex items-center justify-center mb-4">
