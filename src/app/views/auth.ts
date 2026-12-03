@@ -57,6 +57,7 @@ export const setIsLoggedIn = (status: boolean): void => {
 };
 
 let inFlightAuthMe: Promise<UserSession | null> | null = null;
+let lastAuthRestricted = false;
 
 const hydrateSession = async (): Promise<UserSession | null> => {
     if (currentSession) return currentSession;
@@ -64,6 +65,7 @@ const hydrateSession = async (): Promise<UserSession | null> => {
 
     inFlightAuthMe = api.get('/auth/me')
         .then(res => {
+            lastAuthRestricted = false;
             if (res.data?.id && res.data?.role !== 'admin' && !res.data?.isAdmin) {
                 currentSession = {
                     userId: res.data.id,
@@ -73,7 +75,8 @@ const hydrateSession = async (): Promise<UserSession | null> => {
             }
             return null;
         })
-        .catch(() => {
+        .catch((err) => {
+            lastAuthRestricted = (err as { response?: { status?: number } })?.response?.status === 403;
             return null;
         })
         .finally(() => {
@@ -87,6 +90,7 @@ export function useAuth() {
     const [isLoggedIn, setLoggedInState] = useState<boolean>(() => currentSession !== null);
     const [session, setSessionState] = useState<UserSession | null>(() => currentSession);
     const [isLoading, setIsLoading] = useState<boolean>(() => currentSession === null);
+    const [isRestricted, setIsRestricted] = useState<boolean>(() => lastAuthRestricted);
 
     useEffect(() => {
         let isMounted = true;
@@ -95,6 +99,7 @@ export function useAuth() {
             if (isMounted) {
                 setLoggedInState(currentSession !== null);
                 setSessionState(currentSession);
+                setIsRestricted(lastAuthRestricted);
                 setIsLoading(false);
             }
         };
@@ -102,6 +107,7 @@ export function useAuth() {
         const handleStorageEvent = (e: StorageEvent) => {
             if (e.key === 'logoutEvent') {
                 currentSession = null;
+                lastAuthRestricted = false;
                 handleAuthChange();
             }
         };
@@ -114,6 +120,7 @@ export function useAuth() {
                 if (isMounted) {
                     setLoggedInState(sess !== null);
                     setSessionState(sess);
+                    setIsRestricted(lastAuthRestricted);
                     setIsLoading(false);
                 }
             });
@@ -131,6 +138,7 @@ export function useAuth() {
     return {
         isLoggedIn,
         isLoading,
+        isRestricted,
         session,
         setIsLoggedIn,
         setSession

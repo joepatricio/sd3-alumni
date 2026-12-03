@@ -313,6 +313,58 @@
             "achievementDescription": "User has been verified.",
             "achievementIcon": "Gear",
             "id": "8Y9aHvzWQn"
+        },
+        {
+            "achievementCategory": 10002,
+            "achievementTier": 1,
+            "achievementTitle": "Hall of Fame",
+            "achievementDescription": "Featured in the SEA Alumni Association Hall of Fame.",
+            "achievementIcon": "Trophy",
+            "id": "hofAch1002"
+        }
+    ],
+    "accomplishmentStatuses": [
+        {
+            "statusName": "Review",
+            "id": "acStatRev1"
+        },
+        {
+            "statusName": "Verified",
+            "id": "acStatVer2"
+        },
+        {
+            "statusName": "Dubious",
+            "id": "acStatDub3"
+        },
+        {
+            "statusName": "Archived",
+            "id": "acStatArc4"
+        }
+    ],
+    "accomplishmentCategories": [
+        {
+            "categoryName": "Board / Licensure Exam",
+            "id": "acCatBrd01"
+        },
+        {
+            "categoryName": "Postgraduate Studies",
+            "id": "acCatPgs02"
+        },
+        {
+            "categoryName": "Research Grant",
+            "id": "acCatRes03"
+        },
+        {
+            "categoryName": "Speaking Immersion",
+            "id": "acCatSpk04"
+        },
+        {
+            "categoryName": "Award / Honor",
+            "id": "acCatAwd05"
+        },
+        {
+            "categoryName": "Other",
+            "id": "acCatOth06"
         }
     ],
     "users": [],
@@ -330,5 +382,7 @@
     "donations": [],
     "userRsvps": [],
     "bulletinLikes": [],
-    "commentLikes": []
+    "commentLikes": [],
+    "accomplishments": [],
+    "hallOfFame": []
 }

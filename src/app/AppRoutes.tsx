@@ -15,6 +15,8 @@ const Bulletin = lazy(() => import('@pages/user/Bulletin').then(m => ({ default:
 const EventDetail = lazy(() => import('@pages/user/EventDetail').then(m => ({ default: m.EventDetail })));
 const EventGuestList = lazy(() => import('@pages/user/EventGuestList').then(m => ({ default: m.EventGuestList })));
 const BulletinDetail = lazy(() => import('@pages/user/BulletinDetail').then(m => ({ default: m.BulletinDetail })));
+const HallOfFame = lazy(() => import('@pages/user/HallOfFame').then(m => ({ default: m.HallOfFame })));
+const HallOfFameDetail = lazy(() => import('@pages/user/HallOfFameDetail').then(m => ({ default: m.HallOfFameDetail })));
 const About = lazy(() => import('@pages/user/About').then(m => ({ default: m.About })));
 const Login = lazy(() => import('@pages/user/Login').then(m => ({ default: m.Login })));
 const ForgotPassword = lazy(() => import('@pages/user/ForgotPassword').then(m => ({ default: m.ForgotPassword })));
@@ -28,13 +30,16 @@ const UserEvents = lazy(() => import('@/assets/UserEvents').then(m => ({ default
 const Achievements = lazy(() => import('@pages/user/Achievements').then(m => ({ default: m.Achievements })));
 const AlumniDirectory = lazy(() => import('@pages/user/AlumniDirectory').then(m => ({ default: m.AlumniDirectory })));
 const Notifications = lazy(() => import('@pages/user/Notifications').then(m => ({ default: m.Notifications })));
+const Accomplishments = lazy(() => import('@pages/user/Accomplishments').then(m => ({ default: m.Accomplishments })));
 
     export const adminLoaders: Record<string, () => Promise < { default: ComponentType } >> = {
     '/admin': () => import('@pages/admin/AdminDashboard').then(m => ({ default: m.AdminDashboard })),
         '/admin/users': () => import('@pages/admin/AdminUsers').then(m => ({ default: m.AdminUsers })),
             '/admin/events': () => import('@pages/admin/AdminEvents').then(m => ({ default: m.AdminEvents })),
                 '/admin/bulletins': () => import('@pages/admin/AdminBulletins').then(m => ({ default: m.AdminBulletins })),
-                    '/admin/donations': () => import('@pages/admin/AdminDonations').then(m => ({ default: m.AdminDonations }))
+                    '/admin/donations': () => import('@pages/admin/AdminDonations').then(m => ({ default: m.AdminDonations })),
+                        '/admin/accomplishments': () => import('@pages/admin/AdminAccomplishments').then(m => ({ default: m.AdminAccomplishments })),
+                            '/admin/hall-of-fame': () => import('@pages/admin/AdminHallOfFame').then(m => ({ default: m.AdminHallOfFame }))
 };
 
 export const prefetchAdminRoutes = () => {
@@ -49,6 +54,8 @@ const AdminUsers = lazy(adminLoaders['/admin/users']);
 const AdminEvents = lazy(adminLoaders['/admin/events']);
 const AdminBulletins = lazy(adminLoaders['/admin/bulletins']);
 const AdminDonations = lazy(adminLoaders['/admin/donations']);
+const AdminAccomplishments = lazy(adminLoaders['/admin/accomplishments']);
+const AdminHallOfFame = lazy(adminLoaders['/admin/hall-of-fame']);
 const AdminPreviewWrapper = lazy(() => import('@pages/admin/AdminPreviewWrapper').then(m => ({ default: m.AdminPreviewWrapper })));
 const AdminLogin = lazy(() => import('@pages/admin/AdminLogin').then(m => ({ default: m.AdminLogin })));
 
@@ -73,8 +80,10 @@ export default function AppRoutes() {
                 <Route path="/" element={withSuspense(Home)} />
                 <Route path="/about" element={withSuspense(About)} />
                 <Route path="/bulletin" element={withSuspense(Bulletin)} />
+                <Route path="/hall-of-fame" element={withSuspense(HallOfFame)} />
                 <Route path="/events" element={withSuspense(Events)} />
                 <Route path="/bulletin/:id" element={withSuspense(BulletinDetail)} />
+                <Route path="/hall-of-fame/:id" element={withSuspense(HallOfFameDetail)} />
                 <Route path="/events/:id" element={withSuspense(EventDetail)} />
                 <Route path="/events/:id/guests" element={withSuspense(EventGuestList)} />
                 <Route path="/login" element={withSuspense(Login)} />
@@ -95,6 +104,7 @@ export default function AppRoutes() {
                     <Route path="/profile/events" element={withSuspense(UserEvents)} />
                     <Route path="/profile/achievements" element={withSuspense(Achievements)} />
                     <Route path="/profile/achievements/:id" element={withSuspense(Achievements)} />
+                    <Route path="/accomplishments" element={withSuspense(Accomplishments)} />
                 </Route>
             </Route>
 
@@ -104,6 +114,8 @@ export default function AppRoutes() {
                 <Route path="events" element={withSuspense(AdminEvents)} />
                 <Route path="bulletins" element={withSuspense(AdminBulletins)} />
                 <Route path="donations" element={withSuspense(AdminDonations)} />
+                <Route path="accomplishments" element={withSuspense(AdminAccomplishments)} />
+                <Route path="hall-of-fame" element={withSuspense(AdminHallOfFame)} />
                 <Route path="preview/:type/:id" element={withSuspense(AdminPreviewWrapper)} />
             </Route>
             <Route path="/admin/login" element={withSuspense(AdminLogin)} />

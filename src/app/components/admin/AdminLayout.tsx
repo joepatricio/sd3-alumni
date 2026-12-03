@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { Outlet, Link, useLocation, Navigate } from 'react-router-dom';
-import { LogOut, LayoutDashboard, Users, FileText, ChevronLeft, CreditCard, Calendar, Clock, Loader2 } from 'lucide-react';
+import { LogOut, LayoutDashboard, Users, FileText, ChevronLeft, CreditCard, Calendar, Clock, Loader2, Award, Trophy } from 'lucide-react';
 import ScrollToTop from '../ScrollToTop';
 import { api } from '@/app/views/api';
 import { adminLoaders, prefetchAdminRoutes } from '@/app/AppRoutes';
@@ -149,6 +149,8 @@ export function AdminLayout() {
         { path: '/admin/users', label: 'User Management', icon: Users },
         { path: '/admin/bulletins', label: 'Bulletin Management', icon: FileText },
         { path: '/admin/events', label: 'Event Management', icon: Calendar },
+        { path: '/admin/accomplishments', label: 'Accomplishments', icon: Award },
+        { path: '/admin/hall-of-fame', label: 'Hall of Fame', icon: Trophy },
         { path: '/admin/donations', label: 'Donations Tracking', icon: CreditCard },
     ];
 

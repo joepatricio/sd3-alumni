@@ -387,14 +387,14 @@ test('Shared ColumnVisibilityDropdown and filtered CSV export across all 4 admin
                 name: 'AdminUsers',
                 route: '/admin/users',
                 apiPath: '/api/admin/users',
-                expectedHeaders: ['Name', 'Degree Program', 'Email', 'Batch', 'Granted/Expiry Date', 'Status', 'Actions'],
-                toggleableLabels: ['Name', 'Degree Program', 'Email', 'Batch', 'Granted/Expiry Date', 'Status'],
+                expectedHeaders: ['Name', 'Degree Program', 'Email', 'Batch', 'Board Performance', 'Granted/Expiry Date', 'Status', 'Actions'],
+                toggleableLabels: ['Name', 'Degree Program', 'Email', 'Batch', 'Board Performance', 'Granted/Expiry Date', 'Status'],
                 hideFirstLabel: 'Email',
                 keepLastLabel: 'Name',
                 sortAndHideLabel: 'Email',
                 sortApiParam: 'profile.email',
                 csvHideLabels: ['Email', 'Granted/Expiry Date'],
-                expectedFilteredCsvHeaders: ['Name', 'Degree Program', 'Batch', 'Status', 'Reason'],
+                expectedFilteredCsvHeaders: ['Name', 'Degree Program', 'Batch', 'Board Exam Performance', 'Status', 'Reason'],
                 csvFilenamePattern: /^users_export\.csv$/,
             });
             assertNoErrors();

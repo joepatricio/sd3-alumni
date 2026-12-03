@@ -13,7 +13,7 @@ import sharp from 'sharp';
 import { v4 as uuidv4 } from 'uuid';
 import { PrismaClient } from "@prisma-client/client";
 import { PrismaBetterSqlite3 } from "@prisma/adapter-better-sqlite3";
-import { parseWhere, parseSort, numericFields } from './queryParser.js';
+import { parseWhere, parseSort, numericFields, sanitizeFts5Query, buildFts5ColumnQuery } from './queryParser.js';
 import { rateLimit, ipKeyGenerator } from 'express-rate-limit';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -89,13 +89,60 @@ const adapter = new PrismaBetterSqlite3({
 });
 const basePrisma = new PrismaClient({ adapter });
 
+let hallOfFameFtsReadyPromise = null;
+
+async function ensureHallOfFameFtsReady() {
+    if (!hallOfFameFtsReadyPromise) {
+        hallOfFameFtsReadyPromise = (async () => {
+            await basePrisma.$executeRawUnsafe(`
+                CREATE VIRTUAL TABLE IF NOT EXISTS HallOfFameFts USING fts5(
+                    id UNINDEXED,
+                    title,
+                    content,
+                    content='HallOfFame',
+                    content_rowid='rowid'
+                );
+            `);
+            await basePrisma.$executeRawUnsafe(`
+                CREATE TRIGGER IF NOT EXISTS halloffame_fts_ai AFTER INSERT ON HallOfFame BEGIN
+                    INSERT INTO HallOfFameFts(rowid, id, title, content)
+                    VALUES (new.rowid, new.id, new.title, new.content);
+                END;
+            `);
+            await basePrisma.$executeRawUnsafe(`
+                CREATE TRIGGER IF NOT EXISTS halloffame_fts_ad AFTER DELETE ON HallOfFame BEGIN
+                    INSERT INTO HallOfFameFts(HallOfFameFts, rowid, id, title, content)
+                    VALUES ('delete', old.rowid, old.id, old.title, old.content);
+                END;
+            `);
+            await basePrisma.$executeRawUnsafe(`
+                CREATE TRIGGER IF NOT EXISTS halloffame_fts_au AFTER UPDATE OF title, content ON HallOfFame BEGIN
+                    INSERT INTO HallOfFameFts(HallOfFameFts, rowid, id, title, content)
+                    VALUES ('delete', old.rowid, old.id, old.title, old.content);
+                    INSERT INTO HallOfFameFts(rowid, id, title, content)
+                    VALUES (new.rowid, new.id, new.title, new.content);
+                END;
+            `);
+            await basePrisma.$executeRawUnsafe(`
+                INSERT INTO HallOfFameFts(HallOfFameFts) VALUES('rebuild');
+            `);
+            console.log("[SQLite] Initialized HallOfFameFts virtual table, sync triggers, and FTS5 index.");
+        })().catch((err) => {
+            hallOfFameFtsReadyPromise = null;
+            throw err;
+        });
+    }
+    return hallOfFameFtsReadyPromise;
+}
+
 (async () => {
     try {
         await basePrisma.$executeRawUnsafe('PRAGMA journal_mode = DELETE;');
         await basePrisma.$executeRawUnsafe('PRAGMA busy_timeout = 10000;');
         console.log("[SQLite] Maintained PRAGMA journal_mode = DELETE and busy_timeout = 10000 (10s lock timeout).");
+        await ensureHallOfFameFtsReady();
     } catch (e) {
-        console.warn("Could not set SQLite journal mode / busy_timeout:", e.message);
+        console.warn("Could not set SQLite journal mode / busy_timeout / FTS5:", e.message);
     }
 })();
 
@@ -242,14 +289,127 @@ app.use('/images', express.static(imagesDir));
 
 // Legacy fallback: Redirect static assets requested under /uploads to /images if they exist in /images
 // Bruh idk probably safe to remove
+const uploadsBaseDir = fs.existsSync(path.resolve(process.cwd(), 'uploads'))
+    ? path.resolve(process.cwd(), 'uploads')
+    : path.resolve(PROJECT_ROOT, 'uploads');
+const accomplishmentsDir = path.resolve(uploadsBaseDir, 'accomplishments');
+const accomplishmentsDirLower = accomplishmentsDir.toLowerCase();
+const uploadsBaseDirLower = uploadsBaseDir.toLowerCase();
+const pathSepLower = path.sep.toLowerCase();
+
+const uploadsBaseDirReal = fs.existsSync(uploadsBaseDir)
+    ? fs.realpathSync.native(uploadsBaseDir)
+    : path.resolve(uploadsBaseDir);
+
+function resolveCanonicalWithNative(target) {
+    const resolvedTarget = path.resolve(target);
+    const trailingSegments = [];
+    let cursor = resolvedTarget;
+
+    while (!fs.existsSync(cursor)) {
+        const parent = path.dirname(cursor);
+        if (parent === cursor) {
+            return null;
+        }
+        trailingSegments.unshift(path.basename(cursor));
+        cursor = parent;
+    }
+
+    const realAncestor = fs.realpathSync.native(cursor);
+    return trailingSegments.length > 0
+        ? path.join(realAncestor, ...trailingSegments)
+        : realAncestor;
+}
+
+app.use('/uploads/accomplishments', (req, res) => {
+    return res.status(403).json({ error: 'Forbidden: Direct access to accomplishment attachments is not allowed' });
+});
+
 app.use('/uploads', (req, res, next) => {
+    const forbidden = () => res.status(403).json({ error: 'Forbidden: Direct access to accomplishment attachments is not allowed' });
+
+    let decodedPath = req.path || '/';
+    try {
+        for (let i = 0; i < 5; i++) {
+            const nextDecoded = decodeURIComponent(decodedPath);
+            if (nextDecoded === decodedPath) break;
+            decodedPath = nextDecoded;
+        }
+    } catch {
+        return forbidden();
+    }
+
+    if (decodedPath.includes('\0')) {
+        return forbidden();
+    }
+
+    const normalizedSlashes = decodedPath.replace(/\\/g, '/');
+    if (/(?:^|\/)\.\.(?:\/|$)/.test(normalizedSlashes)) {
+        return forbidden();
+    }
+
+    const relPath = normalizedSlashes.replace(/^\/+/, '');
+    const pathSegments = relPath.split('/').filter(Boolean);
+    for (const seg of pathSegments) {
+        if (seg.includes('~') || seg.includes(':') || /^accomplishments(?:[\s.;]|$)/i.test(seg)) {
+            return forbidden();
+        }
+    }
+
+    const targetPath = path.resolve(uploadsBaseDir, relPath);
+    const targetPathLower = targetPath.toLowerCase();
+
+    const isInsideUploads =
+        targetPathLower === uploadsBaseDirLower ||
+        targetPathLower.startsWith(uploadsBaseDirLower + pathSepLower);
+    const isInsideAccomplishments =
+        targetPathLower === accomplishmentsDirLower ||
+        targetPathLower.startsWith(accomplishmentsDirLower + pathSepLower);
+
+    if (!isInsideUploads || isInsideAccomplishments) {
+        return forbidden();
+    }
+
+    let canonicalTarget;
+    let currentUploadsBaseDirReal;
+    let currentAccomplishmentsDirReal;
+    try {
+        canonicalTarget = resolveCanonicalWithNative(targetPath);
+        if (!canonicalTarget) {
+            return forbidden();
+        }
+        currentUploadsBaseDirReal = fs.existsSync(uploadsBaseDir)
+            ? fs.realpathSync.native(uploadsBaseDir)
+            : uploadsBaseDirReal;
+        currentAccomplishmentsDirReal = fs.existsSync(accomplishmentsDir)
+            ? fs.realpathSync.native(accomplishmentsDir)
+            : path.join(currentUploadsBaseDirReal, 'accomplishments');
+    } catch {
+        return forbidden();
+    }
+
+    const canonicalTargetLower = canonicalTarget.toLowerCase();
+    const currentUploadsBaseDirRealLower = currentUploadsBaseDirReal.toLowerCase();
+    const currentAccomplishmentsDirRealLower = currentAccomplishmentsDirReal.toLowerCase();
+
+    const isInsideUploadsReal =
+        canonicalTargetLower === currentUploadsBaseDirRealLower ||
+        canonicalTargetLower.startsWith(currentUploadsBaseDirRealLower + pathSepLower);
+    const isInsideAccomplishmentsReal =
+        canonicalTargetLower === currentAccomplishmentsDirRealLower ||
+        canonicalTargetLower.startsWith(currentAccomplishmentsDirRealLower + pathSepLower);
+
+    if (!isInsideUploadsReal || isInsideAccomplishmentsReal) {
+        return forbidden();
+    }
+
     const staticFilePath = path.join(imagesDir, req.path);
     if (!req.path.startsWith('/upload-') && fs.existsSync(staticFilePath)) {
         return res.redirect(`/images${req.path}`);
     }
     next();
 });
-app.use('/uploads', express.static('uploads'));
+app.use('/uploads', express.static(uploadsBaseDir));
 
 const storage = multer.diskStorage({
     destination: function (req, file, cb) {
@@ -289,9 +449,16 @@ const authenticateToken = (req, res, next) => {
 };
 
 const authenticateAdminToken = (req, res, next) => {
-    const authHeader = req.headers['authorization'];
-    let token = authHeader && authHeader.split(' ')[1];
-    if (!token || token === 'null' || token === 'undefined') {
+    const rawAuthHeader = typeof req.headers['authorization'] === 'string'
+        ? req.headers['authorization'].trim()
+        : '';
+    let token;
+    if (rawAuthHeader) {
+        if (!/^Bearer(?:\s|$)/i.test(rawAuthHeader)) {
+            return res.status(401).json({ error: 'Unauthorized: Invalid Authorization header format' });
+        }
+        token = rawAuthHeader.slice(6).trim();
+    } else {
         token = req.cookies?.adminToken;
     }
     if (!token || token === 'null' || token === 'undefined') {
@@ -947,6 +1114,706 @@ app.post('/api/events/:id/conclude', authenticateToken, async (req, res) => {
     } catch (error) {
         console.error("Error in concluding event: " + error);
         res.status(500).json({ error: 'Failed to conclude event' });
+    }
+});
+
+// =======================
+// ACCOMPLISHMENTS ROUTES (AUTHENTICATED ALUMNI & PRIVATE ATTACHMENTS)
+// =======================
+
+const ACCOMPLISHMENT_ALLOWED_MIME_EXT = {
+    'application/pdf': ['.pdf'],
+    'image/jpeg': ['.jpg', '.jpeg'],
+    'image/png': ['.png'],
+    'image/webp': ['.webp']
+};
+
+const hasValidAccomplishmentMagicBytes = (filePath, mimeType) => {
+    const mime = String(mimeType || '').toLowerCase();
+    let fd;
+    try {
+        fd = fs.openSync(filePath, 'r');
+        const buf = Buffer.alloc(12);
+        const bytesRead = fs.readSync(fd, buf, 0, 12, 0);
+        if (mime === 'application/pdf') {
+            return bytesRead >= 5 && buf.subarray(0, 5).toString('ascii') === '%PDF-';
+        }
+        if (mime === 'image/jpeg') {
+            return bytesRead >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+        }
+        if (mime === 'image/png') {
+            return (
+                bytesRead >= 8 &&
+                buf[0] === 0x89 &&
+                buf[1] === 0x50 &&
+                buf[2] === 0x4e &&
+                buf[3] === 0x47 &&
+                buf[4] === 0x0d &&
+                buf[5] === 0x0a &&
+                buf[6] === 0x1a &&
+                buf[7] === 0x0a
+            );
+        }
+        if (mime === 'image/webp') {
+            return (
+                bytesRead >= 12 &&
+                buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+                buf.subarray(8, 12).toString('ascii') === 'WEBP'
+            );
+        }
+        return false;
+    } catch {
+        return false;
+    } finally {
+        if (fd !== undefined) {
+            try {
+                fs.closeSync(fd);
+            } catch {
+                // ignore close error
+            }
+        }
+    }
+};
+
+const ACCOMPLISHMENT_RESTRICTED_STATUSES = new Set(['Suspended', 'Banned', 'Pending', 'Deactivated']);
+const ACCOMPLISHMENT_PUBLICATION_CONSENTS = new Set(['full_name', 'general_terms', 'internal_only']);
+
+const cleanupUploadedFiles = (files) => {
+    if (!files) return;
+    const fileList = Array.isArray(files)
+        ? files
+        : Object.values(files).flat();
+    for (const file of fileList) {
+        if (file?.path) {
+            try {
+                if (fs.existsSync(file.path)) {
+                    fs.unlinkSync(file.path);
+                }
+            } catch (unlinkErr) {
+                console.warn('Failed to cleanup uploaded accomplishment file:', file.path, unlinkErr.message);
+            }
+        }
+    }
+};
+
+const accomplishmentStorage = multer.diskStorage({
+    destination: (req, file, cb) => {
+        try {
+            if (!req.user?.id) {
+                return cb(new Error('Unauthorized'));
+            }
+            const userDir = path.resolve(uploadsBaseDir, 'accomplishments', req.user.id);
+            fs.mkdirSync(userDir, { recursive: true });
+            cb(null, userDir);
+        } catch (err) {
+            cb(err);
+        }
+    },
+    filename: (req, file, cb) => {
+        const mime = String(file.mimetype || '').toLowerCase();
+        const ext = path.extname(String(file.originalname || '')).toLowerCase();
+        const allowedExts = ACCOMPLISHMENT_ALLOWED_MIME_EXT[mime] || [];
+        const safeExt = allowedExts.includes(ext) ? ext : (allowedExts[0] || '');
+        cb(null, `${uuidv4()}${safeExt}`);
+    }
+});
+
+const accomplishmentUpload = multer({
+    storage: accomplishmentStorage,
+    limits: { fileSize: 10 * 1024 * 1024, files: 5 },
+    fileFilter: (req, file, cb) => {
+        const mime = String(file.mimetype || '').toLowerCase();
+        const ext = path.extname(String(file.originalname || '')).toLowerCase();
+        const allowedExts = ACCOMPLISHMENT_ALLOWED_MIME_EXT[mime];
+        if (!allowedExts || !allowedExts.includes(ext)) {
+            return cb(new Error('Invalid file type. Only PDF, JPG, PNG, and WEBP files with matching extensions are allowed.'));
+        }
+        cb(null, true);
+    }
+});
+
+const accomplishmentUploadFields = Array.from({ length: 5 }, (_, i) => ({
+    name: `attachment_${i}`,
+    maxCount: 1
+}));
+
+const requireActiveAccomplishmentUser = async (req, res, next) => {
+    try {
+        const user = await prisma.user.findUnique({
+            where: { id: req.user.id },
+            include: { userStatus: true, profile: true }
+        });
+        if (!user) {
+            return res.status(404).json({ error: 'User not found' });
+        }
+        const statusName = user.userStatus?.statusName;
+        if (statusName && ACCOMPLISHMENT_RESTRICTED_STATUSES.has(statusName)) {
+            return res.status(403).json({ error: `Accounts with status "${statusName}" cannot submit accomplishments` });
+        }
+        req.accomplishmentUser = user;
+        next();
+    } catch (error) {
+        console.error('Error verifying user status for accomplishments:', error);
+        res.status(500).json({ error: 'Failed to verify user account status' });
+    }
+};
+
+const handleAccomplishmentUpload = (req, res, next) => {
+    accomplishmentUpload.fields(accomplishmentUploadFields)(req, res, (err) => {
+        if (err) {
+            cleanupUploadedFiles(req.files);
+            if (err instanceof multer.MulterError) {
+                if (err.code === 'LIMIT_FILE_SIZE') {
+                    return res.status(400).json({ error: 'Attachment exceeds the maximum allowed size of 10 MB' });
+                }
+                if (err.code === 'LIMIT_FILE_COUNT') {
+                    return res.status(400).json({ error: 'Maximum of 5 attachments allowed per submission' });
+                }
+                if (err.code === 'LIMIT_UNEXPECTED_FILE') {
+                    return res.status(400).json({ error: 'Invalid attachment field or more than one attachment provided for an entry' });
+                }
+                return res.status(400).json({ error: err.message });
+            }
+            return res.status(400).json({ error: err.message || 'Invalid file upload' });
+        }
+        next();
+    });
+};
+
+app.post(
+    '/api/accomplishments',
+    authenticateToken,
+    contentLimiter,
+    requireActiveAccomplishmentUser,
+    handleAccomplishmentUpload,
+    async (req, res) => {
+        try {
+            const userId = req.user.id;
+            const userDir = path.resolve(uploadsBaseDir, 'accomplishments', userId);
+            fs.mkdirSync(userDir, { recursive: true });
+
+            let entries = req.body?.entries;
+            if (typeof entries === 'string') {
+                try {
+                    entries = JSON.parse(entries);
+                } catch {
+                    cleanupUploadedFiles(req.files);
+                    return res.status(400).json({ error: 'Invalid entries JSON payload' });
+                }
+            }
+
+            if (!Array.isArray(entries) || entries.length < 1 || entries.length > 5) {
+                cleanupUploadedFiles(req.files);
+                return res.status(400).json({ error: 'You must submit between 1 and 5 accomplishments at once' });
+            }
+
+            for (let i = entries.length; i < 5; i++) {
+                if (req.files?.[`attachment_${i}`]?.length > 0) {
+                    cleanupUploadedFiles(req.files);
+                    return res.status(400).json({ error: `Unexpected attachment at slot attachment_${i}` });
+                }
+            }
+
+            // Validate magic bytes of all uploaded files to block spoofed Content-Type/extension payloads
+            for (const uploadedFile of Object.values(req.files || {}).flat()) {
+                if (uploadedFile?.path && !hasValidAccomplishmentMagicBytes(uploadedFile.path, uploadedFile.mimetype)) {
+                    cleanupUploadedFiles(req.files);
+                    return res.status(400).json({
+                        error: 'Invalid file content: file signature does not match the declared file type (PDF, JPG, PNG, or WEBP).'
+                    });
+                }
+            }
+
+            const publicationConsent = String(req.body?.publicationConsent || '').trim();
+            if (!ACCOMPLISHMENT_PUBLICATION_CONSENTS.has(publicationConsent)) {
+                cleanupUploadedFiles(req.files);
+                return res.status(400).json({ error: 'Valid publicationConsent (full_name, general_terms, or internal_only) is required' });
+            }
+
+            const educationStatus = String(req.body?.educationStatus || '').trim();
+            if (!educationStatus) {
+                cleanupUploadedFiles(req.files);
+                return res.status(400).json({ error: 'Current education status is required' });
+            }
+
+            const rawEducationOther = typeof req.body?.educationStatusOther === 'string'
+                ? req.body.educationStatusOther.trim()
+                : '';
+            const requiresOtherDetail =
+                educationStatus === '5' ||
+                educationStatus.toLowerCase().startsWith('5.') ||
+                educationStatus.toLowerCase().includes('other');
+            if (requiresOtherDetail && !rawEducationOther) {
+                cleanupUploadedFiles(req.files);
+                return res.status(400).json({ error: 'Please specify your education status when selecting Others' });
+            }
+
+            const contactPhone = typeof req.body?.contactPhone === 'string' && req.body.contactPhone.trim()
+                ? req.body.contactPhone.trim()
+                : null;
+            const updateProfilePhone =
+                req.body?.updateProfilePhone === true || req.body?.updateProfilePhone === 'true';
+
+            const [categories, reviewStatus] = await Promise.all([
+                prisma.accomplishmentCategory.findMany(),
+                prisma.accomplishmentStatus.findFirst({ where: { statusName: 'Review' } })
+            ]);
+
+            if (!reviewStatus) {
+                cleanupUploadedFiles(req.files);
+                return res.status(500).json({ error: 'Accomplishment Review status is not configured in the database' });
+            }
+
+            const categoryById = new Map(categories.map(c => [c.id, c]));
+            const categoryByName = new Map(categories.map(c => [c.categoryName.toLowerCase(), c]));
+
+            const preparedEntries = [];
+            for (let i = 0; i < entries.length; i++) {
+                const entry = entries[i] || {};
+                const title = typeof entry.title === 'string' ? entry.title.trim() : '';
+                if (!title) {
+                    cleanupUploadedFiles(req.files);
+                    return res.status(400).json({ error: `Accomplishment #${i + 1} title is required` });
+                }
+
+                const matchedCategory =
+                    (entry.accomplishmentCategoryId && categoryById.get(String(entry.accomplishmentCategoryId))) ||
+                    (typeof entry.category === 'string' && categoryByName.get(entry.category.trim().toLowerCase())) ||
+                    null;
+
+                if (!matchedCategory) {
+                    cleanupUploadedFiles(req.files);
+                    return res.status(400).json({ error: `Accomplishment #${i + 1} has an invalid category` });
+                }
+
+                const details = typeof entry.details === 'string' && entry.details.trim()
+                    ? entry.details.trim()
+                    : null;
+
+                const isBoardCategory = matchedCategory.categoryName === 'Board / Licensure Exam';
+                const isBoardExam = isBoardCategory || entry.isBoardExam === true || entry.isBoardExam === 'true';
+
+                let examName = null;
+                let examYear = null;
+                let boardRank = null;
+                let boardRating = null;
+
+                if (isBoardExam) {
+                    examName = typeof entry.examName === 'string' ? entry.examName.trim() : '';
+                    if (!examName) {
+                        cleanupUploadedFiles(req.files);
+                        return res.status(400).json({ error: `Accomplishment #${i + 1} examName is required for Board / Licensure Exam entries` });
+                    }
+
+                    if (entry.examYear !== undefined && entry.examYear !== null && String(entry.examYear).trim() !== '') {
+                        const parsedYear = Number(entry.examYear);
+                        if (!Number.isInteger(parsedYear) || parsedYear < 1950 || parsedYear > 2100) {
+                            cleanupUploadedFiles(req.files);
+                            return res.status(400).json({ error: `Accomplishment #${i + 1} examYear must be a valid integer year (1950-2100)` });
+                        }
+                        examYear = parsedYear;
+                    }
+
+                    if (entry.boardRank !== undefined && entry.boardRank !== null && String(entry.boardRank).trim() !== '') {
+                        const parsedRank = Number(entry.boardRank);
+                        if (!Number.isInteger(parsedRank) || parsedRank < 1) {
+                            cleanupUploadedFiles(req.files);
+                            return res.status(400).json({ error: `Accomplishment #${i + 1} boardRank must be a positive integer` });
+                        }
+                        boardRank = parsedRank;
+                    }
+
+                    if (entry.boardRating !== undefined && entry.boardRating !== null && String(entry.boardRating).trim() !== '') {
+                        const parsedRating = Number(entry.boardRating);
+                        if (!Number.isFinite(parsedRating) || parsedRating < 0 || parsedRating > 100) {
+                            cleanupUploadedFiles(req.files);
+                            return res.status(400).json({ error: `Accomplishment #${i + 1} boardRating must be a number between 0 and 100` });
+                        }
+                        boardRating = parsedRating;
+                    }
+                }
+
+                const uploadedFile = req.files?.[`attachment_${i}`]?.[0] || null;
+                preparedEntries.push({
+                    userId,
+                    accomplishmentStatusId: reviewStatus.id,
+                    accomplishmentCategoryId: matchedCategory.id,
+                    title,
+                    details,
+                    contactPhone,
+                    educationStatus,
+                    educationStatusOther: rawEducationOther || null,
+                    publicationConsent,
+                    isBoardExam,
+                    examName,
+                    examYear,
+                    boardRank,
+                    boardRating,
+                    attachmentPath: uploadedFile ? `uploads/accomplishments/${userId}/${uploadedFile.filename}` : null,
+                    attachmentOriginalName: uploadedFile ? uploadedFile.originalname : null,
+                    attachmentMimeType: uploadedFile ? uploadedFile.mimetype : null,
+                    attachmentSize: uploadedFile ? uploadedFile.size : null
+                });
+            }
+
+            const submissionBatchId = uuidv4();
+            const createdAccomplishments = await prisma.$transaction(async (tx) => {
+                const created = [];
+                for (const item of preparedEntries) {
+                    const row = await tx.accomplishment.create({
+                        data: {
+                            ...item,
+                            submissionBatchId
+                        },
+                        include: {
+                            status: true,
+                            category: true,
+                            admin: { select: { id: true, username: true } }
+                        }
+                    });
+                    created.push(row);
+                }
+
+                if (updateProfilePhone && contactPhone) {
+                    await tx.profile.updateMany({
+                        where: { userId },
+                        data: { phone: contactPhone }
+                    });
+                }
+
+                const notifText = created.length === 1
+                    ? `Your accomplishment "${created[0].title}" has been submitted and is currently under review.`
+                    : `Your ${created.length} accomplishments have been submitted and are currently under review.`;
+                await createNotification(tx, userId, notifText, '/accomplishments');
+
+                return created;
+            });
+
+            adminDashboardStatsCache = null;
+
+            return res.status(201).json({
+                submissionBatchId,
+                accomplishments: createdAccomplishments
+            });
+        } catch (error) {
+            cleanupUploadedFiles(req.files);
+            console.error('Error submitting accomplishments:', error);
+            return res.status(500).json({ error: 'Failed to submit accomplishments' });
+        }
+    }
+);
+
+app.get('/api/accomplishments/me', authenticateToken, async (req, res) => {
+    try {
+        const accomplishments = await prisma.accomplishment.findMany({
+            where: { userId: req.user.id },
+            orderBy: { submittedAt: 'desc' },
+            include: {
+                status: true,
+                category: true,
+                admin: { select: { id: true, username: true } }
+            }
+        });
+        return res.json(accomplishments);
+    } catch (error) {
+        console.error('Error fetching user accomplishments:', error);
+        return res.status(500).json({ error: 'Failed to fetch accomplishments' });
+    }
+});
+
+app.patch('/api/accomplishments/:id', authenticateToken, async (req, res) => {
+    try {
+        const userRecord = await prisma.user.findUnique({
+            where: { id: req.user.id },
+            include: { userStatus: true }
+        });
+        const statusName = userRecord?.userStatus?.statusName || '';
+        if (ACCOMPLISHMENT_RESTRICTED_STATUSES.has(statusName)) {
+            return res.status(403).json({
+                error: `Forbidden: Accounts with status "${statusName}" cannot edit accomplishments.`
+            });
+        }
+
+        const existing = await prisma.accomplishment.findUnique({
+            where: { id: req.params.id },
+            include: { status: true, category: true }
+        });
+
+        if (!existing) {
+            return res.status(404).json({ error: 'Accomplishment not found' });
+        }
+        if (existing.userId !== req.user.id) {
+            return res.status(403).json({ error: 'Forbidden: You may only edit your own accomplishments' });
+        }
+        if (existing.status?.statusName !== 'Review') {
+            return res.status(400).json({ error: 'Only accomplishments in Review status can be edited' });
+        }
+
+        const body = req.body || {};
+        const nextTitle = body.title !== undefined ? String(body.title).trim() : existing.title;
+        if (!nextTitle) {
+            return res.status(400).json({ error: 'Accomplishment title is required' });
+        }
+
+        const nextCategoryId = body.accomplishmentCategoryId !== undefined
+            ? String(body.accomplishmentCategoryId).trim()
+            : existing.accomplishmentCategoryId;
+        const categoryRecord = await prisma.accomplishmentCategory.findUnique({
+            where: { id: nextCategoryId }
+        });
+        if (!categoryRecord) {
+            return res.status(400).json({ error: 'Invalid accomplishmentCategoryId' });
+        }
+
+        const nextConsent = body.publicationConsent !== undefined
+            ? String(body.publicationConsent).trim()
+            : existing.publicationConsent;
+        if (!ACCOMPLISHMENT_PUBLICATION_CONSENTS.has(nextConsent)) {
+            return res.status(400).json({ error: 'Invalid publicationConsent value' });
+        }
+
+        const nextDetails = body.details !== undefined
+            ? (String(body.details).trim() || null)
+            : existing.details;
+        const nextContactPhone = body.contactPhone !== undefined
+            ? (String(body.contactPhone).trim() || null)
+            : existing.contactPhone;
+        const nextEducationStatus = body.educationStatus !== undefined
+            ? (String(body.educationStatus).trim() || null)
+            : existing.educationStatus;
+        const nextEducationStatusOther = nextEducationStatus === '5'
+            ? (body.educationStatusOther !== undefined
+                ? (String(body.educationStatusOther).trim() || null)
+                : existing.educationStatusOther)
+            : null;
+        if (nextEducationStatus === '5' && !nextEducationStatusOther) {
+            return res.status(400).json({ error: 'Please specify your current education status.' });
+        }
+
+        const isBoardExam = categoryRecord.categoryName === 'Board / Licensure Exam';
+        let nextExamName = null;
+        let nextExamYear = null;
+        let nextBoardRank = null;
+        let nextBoardRating = null;
+
+        if (isBoardExam) {
+            nextExamName = body.examName !== undefined
+                ? String(body.examName).trim()
+                : (existing.examName || '').trim();
+            if (!nextExamName) {
+                return res.status(400).json({ error: 'Exam name is required for Board / Licensure Exam entries' });
+            }
+
+            if (body.examYear !== undefined) {
+                const rawYear = String(body.examYear ?? '').trim();
+                if (rawYear) {
+                    const parsedYear = Number(rawYear);
+                    if (!Number.isInteger(parsedYear) || parsedYear < 1950 || parsedYear > 2100) {
+                        return res.status(400).json({ error: 'Invalid examYear (must be an integer between 1950 and 2100)' });
+                    }
+                    nextExamYear = parsedYear;
+                }
+            } else {
+                nextExamYear = existing.examYear;
+            }
+
+            if (body.boardRank !== undefined) {
+                const rawRank = String(body.boardRank ?? '').trim();
+                if (rawRank) {
+                    const parsedRank = Number(rawRank);
+                    if (!Number.isInteger(parsedRank) || parsedRank < 1) {
+                        return res.status(400).json({ error: 'Invalid boardRank (must be a positive integer)' });
+                    }
+                    nextBoardRank = parsedRank;
+                }
+            } else {
+                nextBoardRank = existing.boardRank;
+            }
+
+            if (body.boardRating !== undefined) {
+                const rawRating = String(body.boardRating ?? '').trim();
+                if (rawRating) {
+                    const parsedRating = Number(rawRating);
+                    if (!Number.isFinite(parsedRating) || parsedRating < 0 || parsedRating > 100) {
+                        return res.status(400).json({ error: 'Invalid boardRating (must be between 0 and 100)' });
+                    }
+                    nextBoardRating = parsedRating;
+                }
+            } else {
+                nextBoardRating = existing.boardRating;
+            }
+        }
+
+        const updated = await prisma.accomplishment.update({
+            where: { id: existing.id },
+            data: {
+                title: nextTitle,
+                details: nextDetails,
+                accomplishmentCategoryId: categoryRecord.id,
+                publicationConsent: nextConsent,
+                contactPhone: nextContactPhone,
+                educationStatus: nextEducationStatus,
+                educationStatusOther: nextEducationStatusOther,
+                isBoardExam,
+                examName: nextExamName,
+                examYear: nextExamYear,
+                boardRank: nextBoardRank,
+                boardRating: nextBoardRating,
+            },
+            include: {
+                status: true,
+                category: true,
+                admin: { select: { id: true, username: true } }
+            }
+        });
+
+        return res.json(updated);
+    } catch (error) {
+        console.error('Error updating accomplishment:', error);
+        return res.status(500).json({ error: 'Failed to update accomplishment' });
+    }
+});
+
+app.delete('/api/accomplishments/:id', authenticateToken, async (req, res) => {
+    try {
+        const existing = await prisma.accomplishment.findUnique({
+            where: { id: req.params.id },
+            include: { status: true }
+        });
+
+        if (!existing) {
+            return res.status(404).json({ error: 'Accomplishment not found' });
+        }
+        if (existing.userId !== req.user.id) {
+            return res.status(403).json({ error: 'Forbidden: You may only withdraw your own accomplishments' });
+        }
+        if (existing.status?.statusName !== 'Review') {
+            return res.status(400).json({ error: 'Only accomplishments in Review status can be withdrawn' });
+        }
+
+        await prisma.accomplishment.delete({
+            where: { id: existing.id }
+        });
+
+        adminDashboardStatsCache = null;
+
+        if (existing.attachmentPath) {
+            const userDir = path.resolve(uploadsBaseDir, 'accomplishments', existing.userId);
+            const normalizedRel = String(existing.attachmentPath).replace(/^[/\\]+/, '');
+            const resolvedPath = path.resolve(
+                normalizedRel.startsWith('uploads') ? path.dirname(uploadsBaseDir) : uploadsBaseDir,
+                normalizedRel
+            );
+            if (resolvedPath.startsWith(userDir + path.sep) && fs.existsSync(resolvedPath)) {
+                try {
+                    fs.unlinkSync(resolvedPath);
+                } catch (unlinkErr) {
+                    console.warn('Failed to unlink withdrawn accomplishment attachment:', resolvedPath, unlinkErr.message);
+                }
+            }
+        }
+
+        return res.json({ message: 'Accomplishment withdrawn successfully' });
+    } catch (error) {
+        console.error('Error withdrawing accomplishment:', error);
+        return res.status(500).json({ error: 'Failed to withdraw accomplishment' });
+    }
+});
+
+app.get('/api/accomplishments/:id/attachment', async (req, res) => {
+    try {
+        const rawAuthHeader = typeof req.headers['authorization'] === 'string'
+            ? req.headers['authorization'].trim()
+            : '';
+
+        let bearerActor = null;
+        let cookieAdminActor = null;
+        let cookieUserActor = null;
+
+        if (rawAuthHeader) {
+            if (!/^Bearer(?:\s|$)/i.test(rawAuthHeader)) {
+                return res.status(401).json({ error: 'Unauthorized: Invalid Authorization header format' });
+            }
+            const bearerToken = rawAuthHeader.slice(6).trim();
+            if (!bearerToken || bearerToken === 'null' || bearerToken === 'undefined') {
+                return res.status(401).json({ error: 'Unauthorized: Invalid authentication token' });
+            }
+            try {
+                bearerActor = jwt.verify(bearerToken, JWT_SECRET);
+            } catch {
+                return res.status(401).json({ error: 'Unauthorized: Invalid authentication token' });
+            }
+        } else {
+            const rawAdminCookie = req.cookies?.adminToken;
+            if (rawAdminCookie && rawAdminCookie !== 'null' && rawAdminCookie !== 'undefined') {
+                try {
+                    const decodedAdmin = jwt.verify(rawAdminCookie, JWT_SECRET);
+                    if (decodedAdmin?.role === 'admin') {
+                        cookieAdminActor = decodedAdmin;
+                    }
+                } catch {
+                    // Ignore invalid admin cookie; fall through to user cookie check
+                }
+            }
+            const rawUserCookie = req.cookies?.token;
+            if (rawUserCookie && rawUserCookie !== 'null' && rawUserCookie !== 'undefined') {
+                try {
+                    const decodedUser = jwt.verify(rawUserCookie, JWT_SECRET);
+                    if (decodedUser && decodedUser.role !== 'admin') {
+                        cookieUserActor = decodedUser;
+                    }
+                } catch {
+                    // Ignore invalid user cookie
+                }
+            }
+
+            if (!cookieAdminActor && !cookieUserActor) {
+                return res.status(401).json({ error: 'Unauthorized: Authentication token required' });
+            }
+        }
+
+        const accomplishment = await prisma.accomplishment.findUnique({
+            where: { id: req.params.id }
+        });
+
+        if (!accomplishment || !accomplishment.attachmentPath) {
+            return res.status(404).json({ error: 'Attachment not found' });
+        }
+
+        const isAuthorized = bearerActor
+            ? (bearerActor.role === 'admin' || bearerActor.id === accomplishment.userId)
+            : (Boolean(cookieAdminActor) || (cookieUserActor && cookieUserActor.id === accomplishment.userId));
+
+        if (!isAuthorized) {
+            return res.status(403).json({ error: 'Forbidden: You do not have permission to access this attachment' });
+        }
+
+        const userDir = path.resolve(uploadsBaseDir, 'accomplishments', accomplishment.userId);
+        const normalizedRel = String(accomplishment.attachmentPath).replace(/^[/\\]+/, '');
+        const resolvedPath = path.resolve(
+            normalizedRel.startsWith('uploads') ? path.dirname(uploadsBaseDir) : uploadsBaseDir,
+            normalizedRel
+        );
+
+        if (!resolvedPath.startsWith(userDir + path.sep)) {
+            return res.status(403).json({ error: 'Forbidden: Invalid attachment path' });
+        }
+
+        if (!fs.existsSync(resolvedPath)) {
+            return res.status(404).json({ error: 'Attachment file missing on server' });
+        }
+
+        const safeFilename = String(accomplishment.attachmentOriginalName || path.basename(resolvedPath))
+            .replace(/["\\\r\n/]/g, '_');
+
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Content-Type', accomplishment.attachmentMimeType || 'application/octet-stream');
+        res.setHeader('Content-Disposition', `inline; filename="${safeFilename}"`);
+        return res.sendFile(resolvedPath);
+    } catch (error) {
+        console.error('Error streaming accomplishment attachment:', error);
+        return res.status(500).json({ error: 'Failed to retrieve attachment' });
     }
 });
 
@@ -1676,6 +2543,1076 @@ const handleAdminUpdateBulletin = async (req, res) => {
 app.patch('/api/admin/bulletins/:id', authenticateAdminToken, handleAdminUpdateBulletin);
 app.put('/api/admin/bulletins/:id', authenticateAdminToken, handleAdminUpdateBulletin);
 
+const adminAccomplishmentInclude = {
+    status: true,
+    category: true,
+    admin: { select: { id: true, username: true } },
+    user: {
+        select: {
+            id: true,
+            userStatus: true,
+            profile: {
+                include: { degree: true }
+            }
+        }
+    }
+};
+
+// Admin GET Accomplishments
+app.get('/api/admin/accomplishments', authenticateAdminToken, async (req, res) => {
+    try {
+        const hasPage = req.query._page !== undefined;
+        const hasPerPage = req.query._per_page !== undefined;
+        const hasLimit = req.query._limit !== undefined;
+        const page = hasPage ? parsePositiveIntParam(req.query._page) : undefined;
+        const perPage = hasPerPage
+            ? parsePositiveIntParam(req.query._per_page)
+            : (hasLimit ? parsePositiveIntParam(req.query._limit) : undefined);
+
+        if ((hasPage && Number.isNaN(page)) || (hasPerPage && Number.isNaN(perPage)) || (!hasPerPage && hasLimit && Number.isNaN(perPage))) {
+            return res.status(400).json({ error: 'Invalid pagination parameters: _page and _per_page must be positive integers' });
+        }
+
+        const where = parseWhere(req.query, 'accomplishment');
+        const orderBy = parseSort(req.query._sort) || [{ submittedAt: 'desc' }];
+        const isPaginated = page !== undefined && perPage !== undefined;
+
+        if (isPaginated) {
+            const skip = (page - 1) * perPage;
+            const [items, totalItems] = await Promise.all([
+                prisma.accomplishment.findMany({
+                    where,
+                    orderBy,
+                    skip,
+                    take: perPage,
+                    include: adminAccomplishmentInclude
+                }),
+                prisma.accomplishment.count({ where })
+            ]);
+            const totalPages = Math.ceil(totalItems / perPage);
+            return res.json({
+                first: 1,
+                prev: page > 1 ? page - 1 : null,
+                next: page < totalPages ? page + 1 : null,
+                last: totalPages,
+                pages: totalPages,
+                items: totalItems,
+                data: formatOutput('accomplishment', items)
+            });
+        }
+
+        const items = await prisma.accomplishment.findMany({
+            where,
+            orderBy,
+            ...(perPage !== undefined && { take: perPage }),
+            include: adminAccomplishmentInclude
+        });
+        return res.json(formatOutput('accomplishment', items));
+    } catch (error) {
+        console.error('Failed to fetch admin accomplishments:', error);
+        if (
+            error.name === 'PrismaClientValidationError' ||
+            error.code?.startsWith('P20') ||
+            (error.name === 'PrismaClientUnknownRequestError' && /skip|take|AssertionError|out of range|overflow/i.test(error.message || ''))
+        ) {
+            return res.status(400).json({ error: `Invalid query parameters: ${error.message}` });
+        }
+        return res.status(500).json({ error: 'Failed to fetch admin accomplishments' });
+    }
+});
+
+// Admin Update Accomplishment Status
+const handleAdminUpdateAccomplishmentStatus = async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { status, statusName, accomplishmentStatusId, adminNotes } = req.body || {};
+        const statusInput = accomplishmentStatusId || status || statusName;
+
+        if (!statusInput || !String(statusInput).trim()) {
+            return res.status(400).json({ error: 'Target accomplishment status is required' });
+        }
+
+        const targetStatus = await prisma.accomplishmentStatus.findFirst({
+            where: {
+                OR: [
+                    { id: String(statusInput).trim() },
+                    { statusName: String(statusInput).trim() }
+                ]
+            }
+        });
+
+        if (!targetStatus) {
+            return res.status(400).json({ error: 'Invalid accomplishment status specified' });
+        }
+
+        const effectiveAdminId = getAdminId(req);
+
+        const updatedAccomplishment = await prisma.$transaction(async (tx) => {
+            const existing = await tx.accomplishment.findUnique({
+                where: { id },
+                include: { status: true }
+            });
+            if (!existing) return null;
+
+            const updateData = {
+                accomplishmentStatusId: targetStatus.id,
+                adminId: effectiveAdminId,
+                reviewDate: new Date()
+            };
+            if (adminNotes !== undefined) {
+                updateData.adminNotes = adminNotes ? String(adminNotes).trim() : null;
+            }
+
+            const updated = await tx.accomplishment.update({
+                where: { id },
+                data: updateData,
+                include: adminAccomplishmentInclude
+            });
+
+            await createNotification(
+                tx,
+                existing.userId,
+                `Your accomplishment "${existing.title}" status changed to ${targetStatus.statusName}.`,
+                '/accomplishments'
+            );
+
+            return updated;
+        });
+
+        if (!updatedAccomplishment) {
+            return res.status(404).json({ error: 'Accomplishment not found' });
+        }
+
+        adminDashboardStatsCache = null;
+        return res.json(formatOutput('accomplishment', updatedAccomplishment));
+    } catch (error) {
+        console.error('Failed to update accomplishment status:', error);
+        return res.status(500).json({ error: 'Failed to update accomplishment status' });
+    }
+};
+app.patch('/api/admin/accomplishments/:id/status', authenticateAdminToken, handleAdminUpdateAccomplishmentStatus);
+app.post('/api/admin/accomplishments/:id/status', authenticateAdminToken, handleAdminUpdateAccomplishmentStatus);
+app.put('/api/admin/accomplishments/:id/status', authenticateAdminToken, handleAdminUpdateAccomplishmentStatus);
+
+// =============================================================================
+// Milestone 4 Admin Hall of Fame APIs, FTS5 BM25 Content Search & Achievement
+// =============================================================================
+
+const HALL_OF_FAME_ACHIEVEMENT_SPEC = {
+    id: 'hofAch1002',
+    achievementCategory: 10002,
+    achievementTier: 1,
+    achievementTitle: 'Hall of Fame',
+    achievementDescription: 'Featured in the SEA Alumni Association Hall of Fame.',
+    achievementIcon: 'Trophy',
+};
+
+const CONSENTED_PUBLICATION_VALUES = new Set(['full_name', 'general_terms']);
+
+const adminConsentedAccomplishmentSelect = {
+    id: true,
+    title: true,
+    publicationConsent: true,
+    submittedAt: true,
+    isBoardExam: true,
+    examName: true,
+    examYear: true,
+    boardRank: true,
+    category: { select: { id: true, categoryName: true } },
+    status: { select: { id: true, statusName: true } },
+    user: {
+        select: {
+            id: true,
+            profile: {
+                select: {
+                    userName: true,
+                    batch: true,
+                    degree: { select: { id: true, degreeName: true, degreeAbbr: true } }
+                }
+            }
+        }
+    }
+};
+
+const adminHallOfFameInclude = {
+    status: { select: { id: true, statusName: true } },
+    degree: { select: { id: true, degreeName: true, degreeAbbr: true } },
+    admin: { select: { id: true, username: true } },
+    accomplishment: { select: adminConsentedAccomplishmentSelect }
+};
+
+class HallOfFameHttpError extends Error {
+    constructor(statusCode, message) {
+        super(message);
+        this.statusCode = statusCode;
+    }
+}
+
+function formatAdminHallOfFame(data) {
+    const formatOne = (item) => {
+        if (!item) return item;
+        const copy = { ...item };
+        if (copy.status && !copy.contentStatus) {
+            copy.contentStatus = copy.status;
+        }
+        return copy;
+    };
+    return Array.isArray(data) ? data.map(formatOne) : formatOne(data);
+}
+
+function normalizeAdminHallOfFameOrderBy(orderBy) {
+    if (!Array.isArray(orderBy)) return undefined;
+    return orderBy.map((clause) => {
+        if (!clause || typeof clause !== 'object') return clause;
+        const normalized = {};
+        for (const [k, v] of Object.entries(clause)) {
+            if (k === 'contentStatus') {
+                normalized.status = typeof v === 'string' ? { statusName: v } : v;
+            } else if (k === 'status' && typeof v === 'string') {
+                normalized.status = { statusName: v };
+            } else if (k === 'degree' && typeof v === 'string') {
+                normalized.degree = { degreeAbbr: v };
+            } else {
+                normalized[k] = v;
+            }
+        }
+        return normalized;
+    });
+}
+
+function buildAdminHallOfFameListPayload(items, totalItems, { page, perPage }) {
+    const formatted = formatAdminHallOfFame(items);
+    if (page !== undefined && perPage !== undefined) {
+        const totalPages = Math.ceil(totalItems / perPage);
+        return {
+            first: 1,
+            prev: page > 1 ? page - 1 : null,
+            next: page < totalPages ? page + 1 : null,
+            last: totalPages,
+            pages: totalPages,
+            items: totalItems,
+            data: formatted
+        };
+    }
+    if (perPage !== undefined) {
+        return {
+            items: totalItems,
+            data: formatted
+        };
+    }
+    return formatted;
+}
+
+async function assertConsentedAccomplishment(tx, accomplishmentId) {
+    const accomplishment = await tx.accomplishment.findUnique({
+        where: { id: accomplishmentId },
+        select: { id: true, userId: true, title: true, publicationConsent: true }
+    });
+    if (!accomplishment) {
+        throw new HallOfFameHttpError(400, 'Referenced accomplishment not found.');
+    }
+    if (!CONSENTED_PUBLICATION_VALUES.has(accomplishment.publicationConsent)) {
+        throw new HallOfFameHttpError(
+            400,
+            'Cannot link an accomplishment without publication consent (internal_only accomplishments cannot be featured in the Hall of Fame).'
+        );
+    }
+    return accomplishment;
+}
+
+async function awardHallOfFameAchievement(tx, accomplishmentId, hallOfFameId = null) {
+    if (!accomplishmentId) {
+        return { awarded: false, achievementCreated: false };
+    }
+
+    const accomplishment = await tx.accomplishment.findUnique({
+        where: { id: accomplishmentId },
+        select: { id: true, userId: true, title: true }
+    });
+    if (!accomplishment?.userId) {
+        return { awarded: false, achievementCreated: false };
+    }
+
+    let achievementCreated = false;
+    let hofAchievement = await tx.achievement.findFirst({
+        where: {
+            achievementCategory: HALL_OF_FAME_ACHIEVEMENT_SPEC.achievementCategory,
+            achievementTier: HALL_OF_FAME_ACHIEVEMENT_SPEC.achievementTier,
+        }
+    });
+    if (!hofAchievement) {
+        try {
+            hofAchievement = await tx.achievement.create({
+                data: { ...HALL_OF_FAME_ACHIEVEMENT_SPEC }
+            });
+            achievementCreated = true;
+        } catch (err) {
+            if (err?.code === 'P2002') {
+                hofAchievement = await tx.achievement.findFirst({
+                    where: {
+                        achievementCategory: HALL_OF_FAME_ACHIEVEMENT_SPEC.achievementCategory,
+                        achievementTier: HALL_OF_FAME_ACHIEVEMENT_SPEC.achievementTier,
+                    }
+                });
+                if (!hofAchievement) {
+                    const { id: _unusedId, ...specWithoutId } = HALL_OF_FAME_ACHIEVEMENT_SPEC;
+                    hofAchievement = await tx.achievement.create({
+                        data: specWithoutId
+                    });
+                    achievementCreated = true;
+                }
+            } else {
+                throw err;
+            }
+        }
+    }
+
+    const existing = await tx.userAchievement.findUnique({
+        where: {
+            userId_achievementId_achievementTier: {
+                userId: accomplishment.userId,
+                achievementId: hofAchievement.id,
+                achievementTier: hofAchievement.achievementTier,
+            }
+        }
+    });
+    if (existing) {
+        return { awarded: false, alreadyAwarded: true, achievementCreated };
+    }
+
+    try {
+        await tx.userAchievement.create({
+            data: {
+                userId: accomplishment.userId,
+                achievementId: hofAchievement.id,
+                achievementTier: hofAchievement.achievementTier,
+                achievedDate: new Date(),
+            }
+        });
+    } catch (err) {
+        if (err?.code === 'P2002') {
+            return { awarded: false, alreadyAwarded: true, achievementCreated };
+        }
+        throw err;
+    }
+
+    await tx.userStatistic.upsert({
+        where: { userId: accomplishment.userId },
+        update: { achievements: { increment: 1 } },
+        create: {
+            userId: accomplishment.userId,
+            achievements: 1,
+        }
+    });
+
+    const link = hallOfFameId ? `/hall-of-fame/${hallOfFameId}` : '/achievements';
+    await createNotification(
+        tx,
+        accomplishment.userId,
+        `Congratulations! You have been awarded the "Hall of Fame" achievement for "${accomplishment.title}".`,
+        link
+    );
+
+    return { awarded: true, achievementCreated };
+}
+
+function extractHallOfFameStatusInput(body) {
+    if (!body || typeof body !== 'object') {
+        return { provided: false, value: null };
+    }
+    const keys = ['contentStatusId', 'status', 'statusName'];
+    let provided = false;
+    let firstNonEmpty = null;
+
+    for (const key of keys) {
+        if (!Object.prototype.hasOwnProperty.call(body, key)) continue;
+        const val = body[key];
+        if (val === undefined) continue;
+        provided = true;
+        if (val === null) continue;
+        if (typeof val !== 'string') {
+            throw new HallOfFameHttpError(400, 'Content status must be a string.');
+        }
+        const trimmed = val.trim();
+        if (trimmed.length > 0 && firstNonEmpty === null) {
+            firstNonEmpty = trimmed;
+        }
+    }
+
+    return { provided, value: firstNonEmpty };
+}
+
+function hasDisallowedBannerChars(value) {
+    for (let i = 0; i < value.length; i += 1) {
+        const code = value.charCodeAt(i);
+        if (code <= 0x1f || code === 0x7f) {
+            return true;
+        }
+    }
+    return /["'<>\\]/.test(value);
+}
+
+function validateHallOfFameBannerImage(rawBanner) {
+    if (rawBanner === undefined || rawBanner === null) {
+        return null;
+    }
+    if (typeof rawBanner !== 'string') {
+        throw new HallOfFameHttpError(400, 'bannerImage must be a string or null.');
+    }
+    const trimmed = rawBanner.trim();
+    if (trimmed.length === 0) {
+        return null;
+    }
+    if (trimmed.length > 2048 || hasDisallowedBannerChars(trimmed)) {
+        throw new HallOfFameHttpError(400, 'Invalid bannerImage URL or path.');
+    }
+    if (trimmed.startsWith('/')) {
+        if (trimmed.startsWith('//') || trimmed.includes('..') || !/^\/(?:uploads|images)\//i.test(trimmed)) {
+            throw new HallOfFameHttpError(400, 'Relative bannerImage paths must start with /uploads/ or /images/ without traversal.');
+        }
+        return trimmed;
+    }
+    try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            throw new HallOfFameHttpError(400, 'bannerImage URL must use http://, https://, or a /uploads/ or /images/ path.');
+        }
+        return trimmed;
+    } catch (err) {
+        if (err instanceof HallOfFameHttpError) throw err;
+        throw new HallOfFameHttpError(400, 'Invalid bannerImage URL or path.');
+    }
+}
+
+async function resolveContentStatusInput(tx, statusInput) {
+    if (typeof statusInput !== 'string') {
+        throw new HallOfFameHttpError(400, 'Invalid content status specified.');
+    }
+    const trimmed = statusInput.trim();
+    if (!trimmed) {
+        throw new HallOfFameHttpError(400, 'Invalid content status specified.');
+    }
+    const statusRecord = await tx.contentStatus.findFirst({
+        where: {
+            OR: [
+                { id: trimmed },
+                { statusName: trimmed }
+            ]
+        }
+    });
+    if (!statusRecord) {
+        throw new HallOfFameHttpError(400, 'Invalid content status specified.');
+    }
+    return statusRecord;
+}
+
+async function resolveHallOfFamePayload(tx, body, { isUpdate }) {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        throw new HallOfFameHttpError(400, 'Invalid request payload.');
+    }
+
+    const data = {};
+    let resolvedStatusRecord = null;
+    let hasAccomplishmentIdField = false;
+
+    // Title
+    if (!isUpdate || body.title !== undefined) {
+        if (typeof body.title !== 'string') {
+            throw new HallOfFameHttpError(400, 'Title is required and must be a string.');
+        }
+        const trimmedTitle = body.title.trim();
+        if (trimmedTitle.length < 1 || trimmedTitle.length > 200) {
+            throw new HallOfFameHttpError(400, 'Title must be between 1 and 200 characters.');
+        }
+        data.title = trimmedTitle;
+    }
+
+    // Content
+    if (!isUpdate || body.content !== undefined) {
+        if (typeof body.content !== 'string') {
+            throw new HallOfFameHttpError(400, 'Content is required and must be a string.');
+        }
+        const trimmedContent = body.content.trim();
+        if (trimmedContent.length < 1) {
+            throw new HallOfFameHttpError(400, 'Content cannot be empty.');
+        }
+        data.content = trimmedContent;
+    }
+
+    // Read Time Minutes
+    if (!isUpdate || body.readTimeMinutes !== undefined) {
+        if (body.readTimeMinutes === undefined || body.readTimeMinutes === null || body.readTimeMinutes === '') {
+            if (!isUpdate) {
+                data.readTimeMinutes = 3;
+            }
+        } else if (typeof body.readTimeMinutes === 'number' || typeof body.readTimeMinutes === 'string') {
+            const rawReadTime = typeof body.readTimeMinutes === 'string' ? body.readTimeMinutes.trim() : body.readTimeMinutes;
+            if (rawReadTime === '') {
+                if (!isUpdate) {
+                    data.readTimeMinutes = 3;
+                }
+            } else {
+                const parsedReadTime = Number(rawReadTime);
+                if (!Number.isInteger(parsedReadTime) || parsedReadTime < 1 || parsedReadTime > 60) {
+                    throw new HallOfFameHttpError(400, 'readTimeMinutes must be a whole number between 1 and 60.');
+                }
+                data.readTimeMinutes = parsedReadTime;
+            }
+        } else {
+            throw new HallOfFameHttpError(400, 'readTimeMinutes must be a whole number between 1 and 60.');
+        }
+    }
+
+    // Degree Program (nullable for SEA-wide)
+    if (!isUpdate || Object.prototype.hasOwnProperty.call(body, 'degreeId')) {
+        const rawDegreeId = body.degreeId;
+        if (
+            rawDegreeId === undefined ||
+            rawDegreeId === null ||
+            (typeof rawDegreeId === 'string' && (rawDegreeId.trim() === '' || rawDegreeId.trim().toUpperCase() === 'SEA'))
+        ) {
+            data.degreeId = null;
+        } else if (typeof rawDegreeId === 'string') {
+            const trimmedDegreeId = rawDegreeId.trim();
+            const degree = await tx.degree.findUnique({ where: { id: trimmedDegreeId } });
+            if (!degree) {
+                throw new HallOfFameHttpError(400, 'Invalid degreeId: degree program not found.');
+            }
+            data.degreeId = degree.id;
+        } else {
+            throw new HallOfFameHttpError(400, 'degreeId must be a string or null.');
+        }
+    }
+
+    // Optional Banner Image
+    if (!isUpdate || Object.prototype.hasOwnProperty.call(body, 'bannerImage')) {
+        data.bannerImage = validateHallOfFameBannerImage(body.bannerImage);
+    }
+
+    // Optional Admin Notes
+    if (!isUpdate || Object.prototype.hasOwnProperty.call(body, 'adminNotes')) {
+        const rawNotes = body.adminNotes;
+        if (rawNotes === undefined || rawNotes === null) {
+            data.adminNotes = null;
+        } else if (typeof rawNotes === 'string') {
+            const trimmedNotes = rawNotes.trim();
+            if (trimmedNotes.length > 1000) {
+                throw new HallOfFameHttpError(400, 'adminNotes must be 1000 characters or fewer.');
+            }
+            data.adminNotes = trimmedNotes.length > 0 ? trimmedNotes : null;
+        } else {
+            throw new HallOfFameHttpError(400, 'adminNotes must be a string or null.');
+        }
+    }
+
+    // Content Status (contentStatusId / status / statusName)
+    const statusField = extractHallOfFameStatusInput(body);
+    if (statusField.value !== null) {
+        resolvedStatusRecord = await resolveContentStatusInput(tx, statusField.value);
+        data.contentStatusId = resolvedStatusRecord.id;
+    } else if (statusField.provided) {
+        throw new HallOfFameHttpError(400, 'Invalid content status specified.');
+    } else if (!isUpdate) {
+        resolvedStatusRecord = await resolveContentStatusInput(tx, 'Pending');
+        data.contentStatusId = resolvedStatusRecord.id;
+    }
+
+    // Optional Linked Accomplishment (publication-consent guard)
+    if (!isUpdate || Object.prototype.hasOwnProperty.call(body, 'accomplishmentId')) {
+        hasAccomplishmentIdField = true;
+        const rawAccId = body.accomplishmentId;
+        if (rawAccId === undefined || rawAccId === null) {
+            data.accomplishmentId = null;
+        } else if (typeof rawAccId === 'string') {
+            const trimmedAccId = rawAccId.trim();
+            if (trimmedAccId.length === 0) {
+                data.accomplishmentId = null;
+            } else {
+                await assertConsentedAccomplishment(tx, trimmedAccId);
+                data.accomplishmentId = trimmedAccId;
+            }
+        } else {
+            throw new HallOfFameHttpError(400, 'accomplishmentId must be a string or null.');
+        }
+    }
+
+    return { data, resolvedStatusRecord, hasAccomplishmentIdField };
+}
+
+// Admin GET Consented Accomplishments for Hall of Fame picker
+app.get('/api/admin/accomplishments/consented', authenticateAdminToken, async (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    try {
+        const hasPage = req.query._page !== undefined;
+        const hasPerPage = req.query._per_page !== undefined;
+        const hasLimit = req.query._limit !== undefined;
+        const page = hasPage ? parsePositiveIntParam(req.query._page) : undefined;
+        const perPage = hasPerPage
+            ? parsePositiveIntParam(req.query._per_page)
+            : (hasLimit ? parsePositiveIntParam(req.query._limit) : undefined);
+
+        if ((hasPage && Number.isNaN(page)) || (hasPerPage && Number.isNaN(perPage)) || (!hasPerPage && hasLimit && Number.isNaN(perPage))) {
+            return res.status(400).json({ error: 'Invalid pagination parameters: _page, _per_page, and _limit must be positive integers' });
+        }
+        if (hasPerPage && hasLimit && Number.isNaN(parsePositiveIntParam(req.query._limit))) {
+            return res.status(400).json({ error: 'Invalid pagination parameter: _limit must be a positive integer' });
+        }
+
+        const extractFirstString = (v) => (typeof v === 'string' ? v : (Array.isArray(v) && typeof v[0] === 'string' ? v[0] : ''));
+        const rawSearch = extractFirstString(req.query.search) || extractFirstString(req.query.q);
+        const trimmedSearch = rawSearch.trim();
+
+        const baseConsentWhere = {
+            publicationConsent: { in: ['full_name', 'general_terms'] }
+        };
+
+        const where = trimmedSearch
+            ? {
+                AND: [
+                    baseConsentWhere,
+                    {
+                        OR: [
+                            { title: { contains: trimmedSearch } },
+                            { examName: { contains: trimmedSearch } },
+                            { category: { categoryName: { contains: trimmedSearch } } },
+                            { user: { profile: { userName: { contains: trimmedSearch } } } },
+                            { user: { profile: { degree: { degreeAbbr: { contains: trimmedSearch } } } } }
+                        ]
+                    }
+                ]
+            }
+            : baseConsentWhere;
+
+        const orderBy = [{ submittedAt: 'desc' }];
+        const isPaginated = page !== undefined && perPage !== undefined;
+
+        if (isPaginated) {
+            const skip = (page - 1) * perPage;
+            const [items, totalItems] = await Promise.all([
+                prisma.accomplishment.findMany({
+                    where,
+                    orderBy,
+                    skip,
+                    take: perPage,
+                    select: adminConsentedAccomplishmentSelect
+                }),
+                prisma.accomplishment.count({ where })
+            ]);
+            const totalPages = Math.ceil(totalItems / perPage);
+            return res.json({
+                first: 1,
+                prev: page > 1 ? page - 1 : null,
+                next: page < totalPages ? page + 1 : null,
+                last: totalPages,
+                pages: totalPages,
+                items: totalItems,
+                data: items
+            });
+        }
+
+        const [items, totalItems] = await Promise.all([
+            prisma.accomplishment.findMany({
+                where,
+                orderBy,
+                ...(perPage !== undefined ? { take: perPage } : {}),
+                select: adminConsentedAccomplishmentSelect
+            }),
+            prisma.accomplishment.count({ where })
+        ]);
+
+        return res.json({
+            items: totalItems,
+            data: items
+        });
+    } catch (error) {
+        console.error('Failed to fetch consented accomplishments:', error);
+        return res.status(500).json({ error: 'Failed to fetch consented accomplishments' });
+    }
+});
+
+// Admin GET Hall of Fame entries (with SQLite FTS5 BM25 searchContent)
+app.get('/api/admin/hall-of-fame', authenticateAdminToken, async (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    try {
+        const hasPage = req.query._page !== undefined;
+        const hasPerPage = req.query._per_page !== undefined;
+        const hasLimit = req.query._limit !== undefined;
+        const page = hasPage ? parsePositiveIntParam(req.query._page) : undefined;
+        const perPage = hasPerPage
+            ? parsePositiveIntParam(req.query._per_page)
+            : (hasLimit ? parsePositiveIntParam(req.query._limit) : undefined);
+
+        if ((hasPage && Number.isNaN(page)) || (hasPerPage && Number.isNaN(perPage)) || (!hasPerPage && hasLimit && Number.isNaN(perPage))) {
+            return res.status(400).json({ error: 'Invalid pagination parameters: _page, _per_page, and _limit must be positive integers' });
+        }
+        if (hasPerPage && hasLimit && Number.isNaN(parsePositiveIntParam(req.query._limit))) {
+            return res.status(400).json({ error: 'Invalid pagination parameter: _limit must be a positive integer' });
+        }
+
+        const whereValidationError = validateWhereQueryParam(req.query._where);
+        if (whereValidationError) {
+            return res.status(400).json({ error: whereValidationError });
+        }
+
+        const parseQuery = { ...req.query };
+        delete parseQuery.searchContent;
+
+        const where = parseWhere(parseQuery, 'hallOfFame');
+        const explicitOrderBy = normalizeAdminHallOfFameOrderBy(parseSort(req.query._sort, req.query._order));
+        const isPaginated = page !== undefined && perPage !== undefined;
+
+        const rawSearchContent = typeof req.query.searchContent === 'string'
+            ? req.query.searchContent
+            : (Array.isArray(req.query.searchContent) ? String(req.query.searchContent[0] ?? '') : '');
+        const trimmedSearchContent = rawSearchContent.trim();
+
+        if (trimmedSearchContent.length > 0) {
+            const ftsMatchQuery = buildFts5ColumnQuery('content', trimmedSearchContent);
+            if (!ftsMatchQuery) {
+                return res.json(buildAdminHallOfFameListPayload([], 0, { page, perPage }));
+            }
+
+            await ensureHallOfFameFtsReady();
+            const ftsRows = await basePrisma.$queryRawUnsafe(
+                'SELECT id, bm25(HallOfFameFts) AS score FROM HallOfFameFts WHERE HallOfFameFts MATCH ? ORDER BY score ASC, rowid DESC',
+                ftsMatchQuery
+            );
+
+            if (!Array.isArray(ftsRows) || ftsRows.length === 0) {
+                return res.json(buildAdminHallOfFameListPayload([], 0, { page, perPage }));
+            }
+
+            const rankedIds = ftsRows.map((row) => String(row.id));
+            const SQLITE_IN_CHUNK_SIZE = 500;
+            const buildCombinedWhere = (idSubset) => (
+                Object.keys(where).length > 0
+                    ? { AND: [where, { id: { in: idSubset } }] }
+                    : { id: { in: idSubset } }
+            );
+
+            if (explicitOrderBy && rankedIds.length <= SQLITE_IN_CHUNK_SIZE) {
+                const combinedWhere = buildCombinedWhere(rankedIds);
+                if (isPaginated) {
+                    const skip = (page - 1) * perPage;
+                    const [items, totalItems] = await Promise.all([
+                        prisma.hallOfFame.findMany({
+                            where: combinedWhere,
+                            orderBy: explicitOrderBy,
+                            skip,
+                            take: perPage,
+                            include: adminHallOfFameInclude
+                        }),
+                        prisma.hallOfFame.count({ where: combinedWhere })
+                    ]);
+                    return res.json(buildAdminHallOfFameListPayload(items, totalItems, { page, perPage }));
+                }
+                const [items, totalItems] = await Promise.all([
+                    prisma.hallOfFame.findMany({
+                        where: combinedWhere,
+                        orderBy: explicitOrderBy,
+                        ...(perPage !== undefined ? { take: perPage } : {}),
+                        include: adminHallOfFameInclude
+                    }),
+                    prisma.hallOfFame.count({ where: combinedWhere })
+                ]);
+                return res.json(buildAdminHallOfFameListPayload(items, totalItems, { page, perPage }));
+            }
+
+            // Collect matched IDs in safe SQLite bind-parameter chunks
+            const matchedIdSet = new Set();
+            for (let i = 0; i < rankedIds.length; i += SQLITE_IN_CHUNK_SIZE) {
+                const chunk = rankedIds.slice(i, i + SQLITE_IN_CHUNK_SIZE);
+                const chunkRows = await prisma.hallOfFame.findMany({
+                    where: buildCombinedWhere(chunk),
+                    select: { id: true }
+                });
+                for (const row of chunkRows) {
+                    matchedIdSet.add(row.id);
+                }
+            }
+
+            if (explicitOrderBy) {
+                const filteredIds = Array.from(matchedIdSet);
+                if (filteredIds.length === 0) {
+                    return res.json(buildAdminHallOfFameListPayload([], 0, { page, perPage }));
+                }
+                // Re-query ordered if filtered subset fits in a single IN clause; otherwise sort via chunked hydration
+                if (filteredIds.length <= SQLITE_IN_CHUNK_SIZE) {
+                    const filteredWhere = { id: { in: filteredIds } };
+                    const totalItems = filteredIds.length;
+                    const items = await prisma.hallOfFame.findMany({
+                        where: filteredWhere,
+                        orderBy: explicitOrderBy,
+                        ...(isPaginated ? { skip: (page - 1) * perPage, take: perPage } : (perPage !== undefined ? { take: perPage } : {})),
+                        include: adminHallOfFameInclude
+                    });
+                    return res.json(buildAdminHallOfFameListPayload(items, totalItems, { page, perPage }));
+                }
+            }
+
+            // Preserve BM25 relevance order when no explicit column sort overrides it
+            const orderedMatchedIds = rankedIds.filter((id) => matchedIdSet.has(id));
+
+            const totalItems = orderedMatchedIds.length;
+            let pageIds;
+            if (isPaginated) {
+                const skip = (page - 1) * perPage;
+                pageIds = orderedMatchedIds.slice(skip, skip + perPage);
+            } else if (perPage !== undefined) {
+                pageIds = orderedMatchedIds.slice(0, perPage);
+            } else {
+                pageIds = orderedMatchedIds;
+            }
+
+            if (pageIds.length === 0) {
+                return res.json(buildAdminHallOfFameListPayload([], totalItems, { page, perPage }));
+            }
+
+            const hydratedById = new Map();
+            for (let i = 0; i < pageIds.length; i += SQLITE_IN_CHUNK_SIZE) {
+                const chunk = pageIds.slice(i, i + SQLITE_IN_CHUNK_SIZE);
+                const hydrated = await prisma.hallOfFame.findMany({
+                    where: { id: { in: chunk } },
+                    include: adminHallOfFameInclude
+                });
+                for (const entry of hydrated) {
+                    hydratedById.set(entry.id, entry);
+                }
+            }
+            const orderedItems = pageIds.map((id) => hydratedById.get(id)).filter(Boolean);
+
+            return res.json(buildAdminHallOfFameListPayload(orderedItems, totalItems, { page, perPage }));
+        }
+
+        const orderBy = explicitOrderBy || [{ createdAt: 'desc' }];
+
+        if (isPaginated) {
+            const skip = (page - 1) * perPage;
+            const [items, totalItems] = await Promise.all([
+                prisma.hallOfFame.findMany({
+                    where,
+                    orderBy,
+                    skip,
+                    take: perPage,
+                    include: adminHallOfFameInclude
+                }),
+                prisma.hallOfFame.count({ where })
+            ]);
+            return res.json(buildAdminHallOfFameListPayload(items, totalItems, { page, perPage }));
+        }
+
+        const [items, totalItems] = await Promise.all([
+            prisma.hallOfFame.findMany({
+                where,
+                orderBy,
+                ...(perPage !== undefined ? { take: perPage } : {}),
+                include: adminHallOfFameInclude
+            }),
+            prisma.hallOfFame.count({ where })
+        ]);
+        return res.json(buildAdminHallOfFameListPayload(items, totalItems, { page, perPage }));
+    } catch (error) {
+        console.error('Failed to fetch admin Hall of Fame entries:', error);
+        if (
+            error.name === 'PrismaClientValidationError' ||
+            error.code?.startsWith('P20') ||
+            (error.name === 'PrismaClientUnknownRequestError' && /skip|take|AssertionError|out of range|overflow/i.test(error.message || ''))
+        ) {
+            return res.status(400).json({ error: `Invalid query parameters: ${error.message}` });
+        }
+        return res.status(500).json({ error: 'Failed to fetch admin Hall of Fame entries' });
+    }
+});
+
+// Admin POST Hall of Fame entry
+app.post('/api/admin/hall-of-fame', authenticateAdminToken, contentLimiter, async (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    try {
+        await ensureHallOfFameFtsReady();
+        const effectiveAdminId = getAdminId(req);
+
+        const { created, achievementCreated } = await basePrisma.$transaction(async (tx) => {
+            const { data, resolvedStatusRecord } = await resolveHallOfFamePayload(tx, req.body, { isUpdate: false });
+            const entry = await tx.hallOfFame.create({
+                data: {
+                    ...data,
+                    adminId: effectiveAdminId || null,
+                    reviewDate: new Date(),
+                },
+                include: adminHallOfFameInclude
+            });
+
+            let createdAchievement = false;
+            if (resolvedStatusRecord?.statusName === 'Approved' && entry.accomplishmentId) {
+                const awardRes = await awardHallOfFameAchievement(tx, entry.accomplishmentId, entry.id);
+                createdAchievement = Boolean(awardRes?.achievementCreated);
+            }
+
+            return { created: entry, achievementCreated: createdAchievement };
+        });
+
+        invalidateFeedCache('hallOfFame');
+        if (achievementCreated) {
+            invalidateFeedCache('achievement');
+        }
+
+        return res.status(201).json(formatAdminHallOfFame(created));
+    } catch (error) {
+        if (error instanceof HallOfFameHttpError) {
+            return res.status(error.statusCode).json({ error: error.message });
+        }
+        console.error('Failed to create Hall of Fame entry:', error);
+        return res.status(500).json({ error: 'Failed to create Hall of Fame entry' });
+    }
+});
+
+// Admin PATCH / PUT Hall of Fame entry
+const handleAdminUpdateHallOfFame = async (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    try {
+        await ensureHallOfFameFtsReady();
+        const { id } = req.params;
+        const effectiveAdminId = getAdminId(req);
+
+        const result = await basePrisma.$transaction(async (tx) => {
+            const existing = await tx.hallOfFame.findUnique({
+                where: { id },
+                include: { status: true }
+            });
+            if (!existing) return null;
+
+            const { data, resolvedStatusRecord } = await resolveHallOfFamePayload(tx, req.body, { isUpdate: true });
+            const effectiveStatusName = resolvedStatusRecord?.statusName || existing.status?.statusName;
+            const effectiveAccomplishmentId = Object.prototype.hasOwnProperty.call(data, 'accomplishmentId')
+                ? data.accomplishmentId
+                : existing.accomplishmentId;
+
+            // Defensive consent check whenever resulting entry is Approved with a linked accomplishment
+            if (effectiveStatusName === 'Approved' && effectiveAccomplishmentId) {
+                await assertConsentedAccomplishment(tx, effectiveAccomplishmentId);
+            }
+
+            const updateData = {
+                ...data,
+                reviewDate: new Date(),
+                ...(effectiveAdminId ? { adminId: effectiveAdminId } : {}),
+            };
+
+            const updated = await tx.hallOfFame.update({
+                where: { id },
+                data: updateData,
+                include: adminHallOfFameInclude
+            });
+
+            let createdAchievement = false;
+            if (updated.status?.statusName === 'Approved' && updated.accomplishmentId) {
+                const awardRes = await awardHallOfFameAchievement(tx, updated.accomplishmentId, updated.id);
+                createdAchievement = Boolean(awardRes?.achievementCreated);
+            }
+
+            return { updated, achievementCreated: createdAchievement };
+        });
+
+        if (!result) {
+            return res.status(404).json({ error: 'Hall of Fame entry not found' });
+        }
+
+        invalidateFeedCache('hallOfFame');
+        if (result.achievementCreated) {
+            invalidateFeedCache('achievement');
+        }
+
+        return res.json(formatAdminHallOfFame(result.updated));
+    } catch (error) {
+        if (error instanceof HallOfFameHttpError) {
+            return res.status(error.statusCode).json({ error: error.message });
+        }
+        console.error('Failed to update Hall of Fame entry:', error);
+        return res.status(500).json({ error: 'Failed to update Hall of Fame entry' });
+    }
+};
+app.patch('/api/admin/hall-of-fame/:id', authenticateAdminToken, handleAdminUpdateHallOfFame);
+app.put('/api/admin/hall-of-fame/:id', authenticateAdminToken, handleAdminUpdateHallOfFame);
+
+// Admin Update Hall of Fame status
+const handleAdminUpdateHallOfFameStatus = async (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    try {
+        const { id } = req.params;
+        const { adminNotes } = req.body || {};
+        const statusField = extractHallOfFameStatusInput(req.body);
+        const statusInput = statusField.value;
+
+        if (!statusInput) {
+            return res.status(400).json({ error: 'Target content status is required.' });
+        }
+        if (adminNotes !== undefined && adminNotes !== null && typeof adminNotes !== 'string') {
+            return res.status(400).json({ error: 'adminNotes must be a string or null.' });
+        }
+        if (typeof adminNotes === 'string' && adminNotes.trim().length > 1000) {
+            return res.status(400).json({ error: 'adminNotes must be 1000 characters or fewer.' });
+        }
+
+        const effectiveAdminId = getAdminId(req);
+
+        const result = await basePrisma.$transaction(async (tx) => {
+            const targetStatus = await resolveContentStatusInput(tx, statusInput);
+            const existing = await tx.hallOfFame.findUnique({
+                where: { id },
+                include: { status: true }
+            });
+            if (!existing) return null;
+
+            if (targetStatus.statusName === 'Approved' && existing.accomplishmentId) {
+                await assertConsentedAccomplishment(tx, existing.accomplishmentId);
+            }
+
+            const updateData = {
+                contentStatusId: targetStatus.id,
+                reviewDate: new Date(),
+                ...(effectiveAdminId ? { adminId: effectiveAdminId } : {}),
+            };
+            if (adminNotes !== undefined) {
+                updateData.adminNotes = adminNotes && adminNotes.trim() ? adminNotes.trim() : null;
+            }
+
+            const updated = await tx.hallOfFame.update({
+                where: { id },
+                data: updateData,
+                include: adminHallOfFameInclude
+            });
+
+            let createdAchievement = false;
+            if (targetStatus.statusName === 'Approved' && updated.accomplishmentId) {
+                const awardRes = await awardHallOfFameAchievement(tx, updated.accomplishmentId, updated.id);
+                createdAchievement = Boolean(awardRes?.achievementCreated);
+            }
+
+            return { updated, achievementCreated: createdAchievement };
+        });
+
+        if (!result) {
+            return res.status(404).json({ error: 'Hall of Fame entry not found' });
+        }
+
+        invalidateFeedCache('hallOfFame');
+        if (result.achievementCreated) {
+            invalidateFeedCache('achievement');
+        }
+
+        return res.json(formatAdminHallOfFame(result.updated));
+    } catch (error) {
+        if (error instanceof HallOfFameHttpError) {
+            return res.status(error.statusCode).json({ error: error.message });
+        }
+        console.error('Failed to update Hall of Fame status:', error);
+        return res.status(500).json({ error: 'Failed to update Hall of Fame status' });
+    }
+};
+app.patch('/api/admin/hall-of-fame/:id/status', authenticateAdminToken, handleAdminUpdateHallOfFameStatus);
+app.post('/api/admin/hall-of-fame/:id/status', authenticateAdminToken, handleAdminUpdateHallOfFameStatus);
+app.put('/api/admin/hall-of-fame/:id/status', authenticateAdminToken, handleAdminUpdateHallOfFameStatus);
+
 const ADMIN_DASHBOARD_CACHE_TTL_MS = 20 * 1000;
 let adminDashboardStatsCache = null;
 let adminDashboardStatsInFlight = null;
@@ -1694,11 +3631,13 @@ async function computeAdminDashboardStats() {
         approvedBulletinsCount,
         pendingEventsCount,
         approvedEventsCount,
+        reviewAccomplishmentsCount,
         completedDonations,
         recentUsers,
         recentBulletins,
         recentEvents,
         recentDonations,
+        recentAccomplishments,
         allProfiles
     ] = await Promise.all([
         prisma.user.count({ where: { userStatus: { statusName: 'Pending' } } }),
@@ -1722,6 +3661,7 @@ async function computeAdminDashboardStats() {
                 author: { userStatus: { statusName: { not: 'Banned' } } }
             }
         }),
+        prisma.accomplishment.count({ where: { status: { statusName: 'Review' } } }),
         prisma.donation.findMany({ where: { status: { statusName: 'Completed' } } }),
         prisma.user.findMany({
             take: RECENT_ACTIVITY_LENGTH,
@@ -1742,6 +3682,11 @@ async function computeAdminDashboardStats() {
             take: RECENT_ACTIVITY_LENGTH,
             orderBy: { donationDate: 'desc' },
             include: { status: true, user: { include: { profile: true } } }
+        }),
+        prisma.accomplishment.findMany({
+            take: RECENT_ACTIVITY_LENGTH,
+            orderBy: { submittedAt: 'desc' },
+            include: { user: { include: { profile: true } }, status: true }
         }),
         prisma.user.findMany({
             where: {
@@ -1882,6 +3827,18 @@ async function computeAdminDashboardStats() {
         });
     });
 
+    (recentAccomplishments || []).forEach(a => {
+        const dateObj = new Date(a.submittedAt);
+        activities.push({
+            id: `accomplishment-${a.id}`,
+            action: `Submitted accomplishment "${a.title}"`,
+            user: a.user?.profile?.userName || 'Alumni Member',
+            time: dateObj.toLocaleDateString(),
+            timestamp: dateObj.getTime(),
+            type: 'accomplishment'
+        });
+    });
+
     activities.sort((a, b) => b.timestamp - a.timestamp);
 
     return {
@@ -1909,6 +3866,7 @@ async function computeAdminDashboardStats() {
         approvedBulletins: approvedBulletinsCount,
         pendingEvents: pendingEventsCount,
         approvedEvents: approvedEventsCount,
+        reviewAccomplishments: reviewAccomplishmentsCount,
         donationsTotal,
         activeDonorsCount: activeDonorsSet.size,
         recentActivity: activities.slice(0, RECENT_ACTIVITY_LENGTH)
@@ -2000,7 +3958,77 @@ async function attachCurrentRecords(users) {
     });
 }
 
-// Admin GET Users (slim projection + single current record + grantedDate sorting)
+async function attachVerifiedAccomplishments(users) {
+    const userIdChunks = chunkIds(users.map(u => u.id));
+    const accByUser = new Map();
+    for (const chunk of userIdChunks) {
+        const verifiedRows = await prisma.accomplishment.findMany({
+            where: {
+                userId: { in: chunk },
+                status: { statusName: 'Verified' }
+            },
+            select: {
+                id: true,
+                userId: true,
+                title: true,
+                isBoardExam: true,
+                examName: true,
+                examYear: true,
+                boardRank: true,
+                boardRating: true
+            },
+            orderBy: [
+                { boardRank: 'asc' },
+                { examYear: 'desc' },
+                { submittedAt: 'desc' }
+            ]
+        });
+        for (const row of verifiedRows) {
+            if (!accByUser.has(row.userId)) {
+                accByUser.set(row.userId, []);
+            }
+            accByUser.get(row.userId).push(row);
+        }
+    }
+    return users.map(u => ({
+        ...u,
+        accomplishments: accByUser.get(u.id) || []
+    }));
+}
+
+function enforceVerifiedAccomplishmentsFilter(node) {
+    if (Array.isArray(node)) {
+        return node.map(item => enforceVerifiedAccomplishmentsFilter(item));
+    }
+    if (!node || typeof node !== 'object') {
+        return node;
+    }
+    const result = {};
+    for (const [key, val] of Object.entries(node)) {
+        if (key === 'accomplishments' && val && typeof val === 'object' && !Array.isArray(val)) {
+            const relFilter = {};
+            for (const op of ['some', 'every', 'none']) {
+                if (val[op] && typeof val[op] === 'object') {
+                    const inner = enforceVerifiedAccomplishmentsFilter(val[op]);
+                    relFilter[op] = {
+                        AND: [
+                            { status: { statusName: 'Verified' } },
+                            inner
+                        ]
+                    };
+                }
+            }
+            result[key] = Object.keys(relFilter).length > 0
+                ? relFilter
+                : { some: { status: { statusName: 'Verified' } } };
+        } else {
+            result[key] = enforceVerifiedAccomplishmentsFilter(val);
+        }
+    }
+    return result;
+}
+
+// Admin GET Users (slim projection + single current record + grantedDate sorting + verified board profiling)
 app.get('/api/admin/users', authenticateAdminToken, async (req, res) => {
     try {
         const hasPage = req.query._page !== undefined;
@@ -2015,7 +4043,56 @@ app.get('/api/admin/users', authenticateAdminToken, async (req, res) => {
             return res.status(400).json({ error: 'Invalid pagination parameters: _page and _per_page must be positive integers' });
         }
 
-        const where = parseWhere(req.query, 'user');
+        const cleanQuery = { ...req.query };
+        const rawBoardFilter = String(cleanQuery._boardFilter ?? cleanQuery.boardFilter ?? '').trim();
+        const rawExamKeyword = String(cleanQuery._examKeyword ?? cleanQuery.examKeyword ?? '').trim();
+        delete cleanQuery._boardFilter;
+        delete cleanQuery.boardFilter;
+        delete cleanQuery._examKeyword;
+        delete cleanQuery.examKeyword;
+
+        const parsedWhere = parseWhere(cleanQuery, 'user');
+        let where = enforceVerifiedAccomplishmentsFilter(parsedWhere);
+
+        const boardConditions = [];
+        if (rawBoardFilter === 'board_passers') {
+            boardConditions.push({ isBoardExam: true });
+        } else if (rawBoardFilter === 'topnotchers') {
+            boardConditions.push({ isBoardExam: true, boardRank: { lte: 10 } });
+        } else if (rawBoardFilter === 'verified_accomplishments') {
+            // Scoped to Verified accomplishments below
+        } else if (rawExamKeyword) {
+            boardConditions.push({ isBoardExam: true });
+        }
+
+        if (rawExamKeyword) {
+            boardConditions.push({
+                OR: [
+                    { examName: { contains: rawExamKeyword } },
+                    { title: { contains: rawExamKeyword } }
+                ]
+            });
+        }
+
+        if (
+            rawBoardFilter === 'board_passers' ||
+            rawBoardFilter === 'topnotchers' ||
+            rawBoardFilter === 'verified_accomplishments' ||
+            rawExamKeyword
+        ) {
+            const verifiedFilter = {
+                accomplishments: {
+                    some: {
+                        AND: [
+                            { status: { statusName: 'Verified' } },
+                            ...boardConditions
+                        ]
+                    }
+                }
+            };
+            where = Object.keys(where).length > 0 ? { AND: [where, verifiedFilter] } : verifiedFilter;
+        }
+
         const isPaginated = page !== undefined && perPage !== undefined;
 
         const rawSort = typeof req.query._sort === 'string' ? req.query._sort.trim() : '';
@@ -2062,7 +4139,8 @@ app.get('/api/admin/users', authenticateAdminToken, async (req, res) => {
                 }
             }
             const orderedUsers = targetIds.map(id => userById.get(id)).filter(Boolean);
-            const enriched = await attachCurrentRecords(orderedUsers);
+            const enrichedWithRecords = await attachCurrentRecords(orderedUsers);
+            const enriched = await attachVerifiedAccomplishments(enrichedWithRecords);
 
             if (isPaginated) {
                 const totalPages = Math.ceil(totalItems / perPage);
@@ -2092,7 +4170,8 @@ app.get('/api/admin/users', authenticateAdminToken, async (req, res) => {
                 }),
                 prisma.user.count({ where })
             ]);
-            const enriched = await attachCurrentRecords(users);
+            const enrichedWithRecords = await attachCurrentRecords(users);
+            const enriched = await attachVerifiedAccomplishments(enrichedWithRecords);
             const totalPages = Math.ceil(totalItems / perPage);
             return res.json({
                 first: 1,
@@ -2111,7 +4190,8 @@ app.get('/api/admin/users', authenticateAdminToken, async (req, res) => {
             ...(perPage !== undefined && { take: perPage }),
             select: adminUserListSelect
         });
-        const enriched = await attachCurrentRecords(users);
+        const enrichedWithRecords = await attachCurrentRecords(users);
+        const enriched = await attachVerifiedAccomplishments(enrichedWithRecords);
         return res.json(formatOutput('user', enriched));
     } catch (error) {
         console.error('Failed to fetch admin users:', error);
@@ -2338,6 +4418,14 @@ const tableToModel = {
     profilestatus: 'profileStatus',
     profileStatuses: 'profileStatus',
     profileStatus: 'profileStatus',
+    accomplishmentstatuses: 'accomplishmentStatus',
+    accomplishmentstatus: 'accomplishmentStatus',
+    accomplishmentStatuses: 'accomplishmentStatus',
+    accomplishmentStatus: 'accomplishmentStatus',
+    accomplishmentcategories: 'accomplishmentCategory',
+    accomplishmentcategory: 'accomplishmentCategory',
+    accomplishmentCategories: 'accomplishmentCategory',
+    accomplishmentCategory: 'accomplishmentCategory',
     userconnections: 'userConnection',
     userconnection: 'userConnection',
     userConnections: 'userConnection',
@@ -2557,6 +4645,7 @@ function resolveQueryIncludes(modelName, query, { isDetail = false } = {}) {
     const rawInclude = query._include ?? query._embed ?? query._expand;
     if (rawInclude !== undefined) {
         const includes = {};
+        const allowedRelations = relationIncludes[modelName];
         const aliases = INCLUDE_FIELD_ALIASES[modelName];
         const includeFields = typeof rawInclude === 'string'
             ? rawInclude.split(',')
@@ -2566,8 +4655,8 @@ function resolveQueryIncludes(modelName, query, { isDetail = false } = {}) {
             if (aliases) {
                 f = aliases[f] || aliases[f.toLowerCase()] || f;
             }
-            if (f && f !== 'none') {
-                includes[f] = relationIncludes[modelName]?.[f] ?? true;
+            if (f && f !== 'none' && allowedRelations && Object.prototype.hasOwnProperty.call(allowedRelations, f)) {
+                includes[f] = allowedRelations[f];
             }
         }
         return Object.keys(includes).length > 0 ? includes : undefined;
@@ -2610,11 +4699,13 @@ const LOOKUP_CACHE_MODELS = new Set([
     'eventCategory',
     'bulletinCategory',
     'profileStatus',
-    'achievement'
+    'achievement',
+    'accomplishmentStatus',
+    'accomplishmentCategory'
 ]);
 
 function isHeavyFeedModel(modelName) {
-    return modelName === 'bulletin' || modelName === 'event';
+    return modelName === 'bulletin' || modelName === 'event' || modelName === 'hallOfFame';
 }
 
 function getCachePolicy(modelName) {
@@ -2661,6 +4752,8 @@ function invalidateRelatedCaches(modelName) {
         invalidateFeedCache('bulletin');
     } else if (modelName === 'event' || modelName === 'userRsvp') {
         invalidateFeedCache('event');
+    } else if (modelName === 'hallOfFame') {
+        invalidateFeedCache('hallOfFame');
     } else if (LOOKUP_CACHE_MODELS.has(modelName)) {
         invalidateFeedCache(modelName);
     }
@@ -2781,6 +4874,10 @@ function formatOutput(modelName, data) {
                     }
                 });
             }
+        }
+        if (modelName === 'hallOfFame' && item.status) {
+            item.contentStatus = item.status;
+            delete item.status;
         }
         if (modelName === 'event') {
             if (item.status) {
@@ -3067,11 +5164,713 @@ app.get('/api/donations/summary', async (req, res) => {
     }
 });
 
+const FORBIDDEN_GENERIC_FILTER_RELATIONS = new Set([
+    'accomplishment',
+    'accomplishments',
+    'accomplishmentid',
+    'admin',
+    'adminid',
+    'adminnotes',
+    'auth',
+    'halloffame',
+    'notifications'
+]);
+
+function normalizeFilterKey(key) {
+    return String(key || '').replace(/_/g, '').trim().toLowerCase();
+}
+
+function containsForbiddenRelationKey(value) {
+    if (!value || typeof value !== 'object') return false;
+    if (Array.isArray(value)) {
+        return value.some(item => containsForbiddenRelationKey(item));
+    }
+    for (const [k, v] of Object.entries(value)) {
+        if (FORBIDDEN_GENERIC_FILTER_RELATIONS.has(normalizeFilterKey(k))) {
+            return true;
+        }
+        if (containsForbiddenRelationKey(v)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function hasForbiddenGenericQueryParam(query) {
+    if (!query || typeof query !== 'object') return false;
+    for (const [rawKey, val] of Object.entries(query)) {
+        if (rawKey === '_include' || rawKey === '_embed' || rawKey === '_expand') {
+            const rawList = Array.isArray(val) ? val : [val];
+            for (const entry of rawList) {
+                if (typeof entry === 'string') {
+                    for (const item of entry.split(',')) {
+                        const trimmed = item.trim();
+                        if (!trimmed || trimmed.toLowerCase() === 'none') continue;
+                        if (trimmed.split(/[[\].:]+/).filter(Boolean).some(seg => FORBIDDEN_GENERIC_FILTER_RELATIONS.has(normalizeFilterKey(seg)))) {
+                            return true;
+                        }
+                    }
+                } else if (entry && typeof entry === 'object') {
+                    if (containsForbiddenRelationKey(entry)) return true;
+                }
+            }
+            continue;
+        }
+        if (rawKey === '_sort') {
+            if (val && typeof val === 'object' && !Array.isArray(val)) {
+                if (containsForbiddenRelationKey(val)) return true;
+                continue;
+            }
+            const fields = typeof val === 'string' ? val.split(',') : (Array.isArray(val) ? val : [val]);
+            for (const f of fields) {
+                if (f && typeof f === 'object') {
+                    if (containsForbiddenRelationKey(f)) return true;
+                    continue;
+                }
+                const clean = String(f).trim().replace(/^-/, '');
+                if (clean.split(/[[\].:]+/).filter(Boolean).some(seg => FORBIDDEN_GENERIC_FILTER_RELATIONS.has(normalizeFilterKey(seg)))) {
+                    return true;
+                }
+            }
+            continue;
+        }
+        if (rawKey === '_where') {
+            const whereEntries = Array.isArray(val) ? val : [val];
+            for (const entry of whereEntries) {
+                if (typeof entry === 'string') {
+                    const trimmed = entry.trim();
+                    if (trimmed.length > 0) {
+                        try {
+                            const parsed = JSON.parse(trimmed);
+                            if (containsForbiddenRelationKey(parsed)) {
+                                return true;
+                            }
+                        } catch {
+                            // Let parseWhere handle malformed JSON
+                        }
+                    }
+                } else if (entry && typeof entry === 'object') {
+                    if (containsForbiddenRelationKey(entry)) {
+                        return true;
+                    }
+                }
+            }
+            continue;
+        }
+        if (rawKey.startsWith('_')) {
+            if (rawKey.includes('[') || rawKey.includes('.')) {
+                const bracketSegments = rawKey.split(/[[\].:]+/).filter(Boolean);
+                if (bracketSegments.some(seg => FORBIDDEN_GENERIC_FILTER_RELATIONS.has(normalizeFilterKey(seg)))) {
+                    return true;
+                }
+            }
+            if (val && typeof val === 'object') {
+                if (containsForbiddenRelationKey(val)) {
+                    return true;
+                }
+            }
+            continue;
+        }
+        const cleanKey = rawKey.split(':')[0];
+        if (cleanKey.split(/[[\].]+/).filter(Boolean).some(seg => FORBIDDEN_GENERIC_FILTER_RELATIONS.has(normalizeFilterKey(seg)))) {
+            return true;
+        }
+        if (val && typeof val === 'object') {
+            if (containsForbiddenRelationKey(val)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// =======================
+// HALL OF FAME (READ-ONLY PUBLIC & ADMIN PREVIEW API)
+// =======================
+const HALL_OF_FAME_FORBIDDEN_KEYS = new Set([
+    'accomplishment',
+    'accomplishments',
+    'accomplishmentid',
+    'admin',
+    'adminid',
+    'auth',
+    'notifications',
+    'notification',
+    'profiles',
+    'profile',
+    'bulletins',
+    'bulletin',
+    'records',
+    'comments',
+    'donations',
+    'user',
+    'users',
+    'email',
+    'phone',
+    'birthday',
+    'bio'
+]);
+
+const HALL_OF_FAME_ALLOWED_RELATION_FIELDS = {
+    status: new Set(['id', 'statusName']),
+    contentStatus: new Set(['id', 'statusName']),
+    degree: new Set(['id', 'degreeName', 'degreeAbbr'])
+};
+
+const HALL_OF_FAME_ALLOWED_WHERE_OPERATORS = new Set([
+    'is', 'isNot', 'equals', 'not', 'in', 'notIn', 'lt', 'lte', 'gt', 'gte',
+    'contains', 'startsWith', 'endsWith', 'mode', 'AND', 'OR', 'NOT'
+]);
+
+const HALL_OF_FAME_SCALAR_FILTER_OPERATORS = new Set([
+    'equals', 'not', 'in', 'notIn', 'lt', 'lte', 'gt', 'gte',
+    'contains', 'startsWith', 'endsWith', 'mode', 'AND', 'OR', 'NOT'
+]);
+
+function hasDisallowedScalarConditionKey(value) {
+    if (!value || typeof value !== 'object') return false;
+    if (Array.isArray(value)) {
+        return value.some(item => hasDisallowedScalarConditionKey(item));
+    }
+    for (const [k, v] of Object.entries(value)) {
+        if (!HALL_OF_FAME_SCALAR_FILTER_OPERATORS.has(k)) {
+            return true;
+        }
+        if (hasDisallowedScalarConditionKey(v)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function hasDisallowedHallOfFameNestedFieldInWhere(node, activeRelationAllowedFields = null) {
+    if (!node || typeof node !== 'object') return false;
+    if (Array.isArray(node)) {
+        return node.some(item => hasDisallowedHallOfFameNestedFieldInWhere(item, activeRelationAllowedFields));
+    }
+    for (const [k, v] of Object.entries(node)) {
+        if (activeRelationAllowedFields === null) {
+            if (k === 'AND' || k === 'OR' || k === 'NOT') {
+                if (hasDisallowedHallOfFameNestedFieldInWhere(v, null)) {
+                    return true;
+                }
+            } else if (Object.prototype.hasOwnProperty.call(HALL_OF_FAME_ALLOWED_RELATION_FIELDS, k)) {
+                if (hasDisallowedHallOfFameNestedFieldInWhere(v, HALL_OF_FAME_ALLOWED_RELATION_FIELDS[k])) {
+                    return true;
+                }
+            }
+            continue;
+        }
+
+        if (activeRelationAllowedFields.has(k)) {
+            if (hasDisallowedScalarConditionKey(v)) {
+                return true;
+            }
+            continue;
+        }
+
+        if (HALL_OF_FAME_ALLOWED_WHERE_OPERATORS.has(k)) {
+            if (hasDisallowedHallOfFameNestedFieldInWhere(v, activeRelationAllowedFields)) {
+                return true;
+            }
+            continue;
+        }
+
+        return true;
+    }
+    return false;
+}
+
+function hasDisallowedHallOfFameNestedFieldInOrderBy(orderBy) {
+    if (!orderBy || typeof orderBy !== 'object') return false;
+    const list = Array.isArray(orderBy) ? orderBy : [orderBy];
+    for (const item of list) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        for (const [k, v] of Object.entries(item)) {
+            if (Object.prototype.hasOwnProperty.call(HALL_OF_FAME_ALLOWED_RELATION_FIELDS, k)) {
+                if (v && typeof v === 'object') {
+                    if (Array.isArray(v)) return true;
+                    const allowedFields = HALL_OF_FAME_ALLOWED_RELATION_FIELDS[k];
+                    for (const [nestedKey, nestedVal] of Object.entries(v)) {
+                        if (!allowedFields.has(nestedKey)) {
+                            return true;
+                        }
+                        if (nestedVal && typeof nestedVal === 'object') {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return false;
+}
+
+function getOptionalAdmin(req) {
+    const rawAuthHeader = typeof req.headers['authorization'] === 'string'
+        ? req.headers['authorization'].trim()
+        : '';
+    let token;
+    if (rawAuthHeader) {
+        if (!/^Bearer(?:\s|$)/i.test(rawAuthHeader)) {
+            return null;
+        }
+        token = rawAuthHeader.slice(6).trim();
+    } else {
+        token = req.cookies?.adminToken;
+    }
+    if (!token || token === 'null' || token === 'undefined') {
+        return null;
+    }
+    try {
+        const decoded = jwt.verify(token, JWT_SECRET);
+        if (decoded && decoded.role === 'admin' && decoded.id) {
+            return decoded;
+        }
+    } catch {
+        // Invalid or non-admin token falls back to guest visibility
+    }
+    return null;
+}
+
+function normalizeHallOfFameKey(key) {
+    return normalizeFilterKey(key);
+}
+
+function isForbiddenHallOfFameKey(key, isAdminPreview) {
+    const normalized = normalizeHallOfFameKey(key);
+    if (!normalized) return false;
+    if (HALL_OF_FAME_FORBIDDEN_KEYS.has(normalized)) return true;
+    if (!isAdminPreview && normalized === 'adminnotes') return true;
+    return false;
+}
+
+function containsForbiddenHallOfFameObjectKey(value, isAdminPreview) {
+    if (!value || typeof value !== 'object') return false;
+    if (Array.isArray(value)) {
+        return value.some(item => containsForbiddenHallOfFameObjectKey(item, isAdminPreview));
+    }
+    for (const [k, v] of Object.entries(value)) {
+        if (isForbiddenHallOfFameKey(k, isAdminPreview)) {
+            return true;
+        }
+        if (containsForbiddenHallOfFameObjectKey(v, isAdminPreview)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function hasForbiddenHallOfFameQueryParam(query, isAdminPreview) {
+    if (!query || typeof query !== 'object') return false;
+    for (const [rawKey, val] of Object.entries(query)) {
+        if (rawKey === '_include' || rawKey === '_embed' || rawKey === '_expand') {
+            const rawList = Array.isArray(val) ? val : [val];
+            for (const entry of rawList) {
+                if (typeof entry === 'string') {
+                    for (const item of entry.split(',')) {
+                        const trimmed = item.trim();
+                        if (!trimmed || trimmed.toLowerCase() === 'none') continue;
+                        if (trimmed.split(/[[\].:]+/).filter(Boolean).some(seg => isForbiddenHallOfFameKey(seg, isAdminPreview))) {
+                            return true;
+                        }
+                    }
+                } else if (entry && typeof entry === 'object') {
+                    if (containsForbiddenHallOfFameObjectKey(entry, isAdminPreview)) return true;
+                }
+            }
+            continue;
+        }
+        if (rawKey === '_sort') {
+            if (val && typeof val === 'object' && !Array.isArray(val)) {
+                if (containsForbiddenHallOfFameObjectKey(val, isAdminPreview)) return true;
+                continue;
+            }
+            const fields = typeof val === 'string' ? val.split(',') : (Array.isArray(val) ? val : [val]);
+            for (const f of fields) {
+                if (f && typeof f === 'object') {
+                    if (containsForbiddenHallOfFameObjectKey(f, isAdminPreview)) return true;
+                    continue;
+                }
+                const clean = String(f).trim().replace(/^-/, '');
+                if (clean.split(/[[\].:]+/).filter(Boolean).some(seg => isForbiddenHallOfFameKey(seg, isAdminPreview))) {
+                    return true;
+                }
+            }
+            continue;
+        }
+        if (rawKey === '_where') {
+            const whereEntries = Array.isArray(val) ? val : [val];
+            for (const entry of whereEntries) {
+                if (typeof entry === 'string') {
+                    const trimmed = entry.trim();
+                    if (trimmed.length > 0) {
+                        try {
+                            const parsed = JSON.parse(trimmed);
+                            if (containsForbiddenHallOfFameObjectKey(parsed, isAdminPreview)) {
+                                return true;
+                            }
+                        } catch {
+                            // Let JSON validation return 400
+                        }
+                    }
+                } else if (entry && typeof entry === 'object') {
+                    if (containsForbiddenHallOfFameObjectKey(entry, isAdminPreview)) {
+                        return true;
+                    }
+                }
+            }
+            continue;
+        }
+        if (rawKey.startsWith('_')) {
+            if (rawKey.includes('[') || rawKey.includes('.')) {
+                const segments = rawKey.split(/[[\].:]+/).filter(Boolean);
+                if (segments.some(seg => isForbiddenHallOfFameKey(seg, isAdminPreview))) {
+                    return true;
+                }
+            }
+            if (val && typeof val === 'object') {
+                if (containsForbiddenHallOfFameObjectKey(val, isAdminPreview)) {
+                    return true;
+                }
+            }
+            continue;
+        }
+        const cleanKey = rawKey.split(':')[0];
+        if (cleanKey.split(/[[\].]+/).filter(Boolean).some(seg => isForbiddenHallOfFameKey(seg, isAdminPreview))) {
+            return true;
+        }
+        if (val && typeof val === 'object') {
+            if (containsForbiddenHallOfFameObjectKey(val, isAdminPreview)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+function validateWhereQueryParam(whereParam) {
+    if (whereParam === undefined) return null;
+    if (typeof whereParam === 'string') {
+        const trimmedWhere = whereParam.trim();
+        if (trimmedWhere.length > 0) {
+            let parsedWhere;
+            try {
+                parsedWhere = JSON.parse(trimmedWhere);
+            } catch {
+                return 'Invalid _where JSON parameter';
+            }
+            if (!parsedWhere || typeof parsedWhere !== 'object' || Array.isArray(parsedWhere)) {
+                return 'Invalid _where JSON parameter';
+            }
+        }
+        return null;
+    }
+    if (typeof whereParam !== 'object' || whereParam === null || Array.isArray(whereParam)) {
+        return 'Invalid _where parameter';
+    }
+    return null;
+}
+
+function getHallOfFameSelect(isAdminPreview, includeRelations = true) {
+    return {
+        id: true,
+        contentStatusId: true,
+        degreeId: true,
+        createdAt: true,
+        reviewDate: true,
+        title: true,
+        readTimeMinutes: true,
+        content: true,
+        bannerImage: true,
+        ...(isAdminPreview ? { adminNotes: true } : {}),
+        ...(includeRelations ? {
+            status: { select: { id: true, statusName: true } },
+            degree: { select: { id: true, degreeName: true, degreeAbbr: true } }
+        } : {})
+    };
+}
+
+app.get('/api/users/:id/hall-of-fame', async (req, res) => {
+    const adminActor = getOptionalAdmin(req);
+    const previewFlag = req.query.preview === 'true' || req.query.preview === '1';
+    const isAdminPreview = Boolean(adminActor) && previewFlag;
+
+    const hasPage = req.query._page !== undefined;
+    const hasPerPage = req.query._per_page !== undefined;
+    const hasLimit = req.query._limit !== undefined;
+    const page = hasPage ? parsePositiveIntParam(req.query._page) : undefined;
+    const perPage = hasPerPage
+        ? parsePositiveIntParam(req.query._per_page)
+        : (hasLimit ? parsePositiveIntParam(req.query._limit) : undefined);
+
+    if ((hasPage && Number.isNaN(page)) || (hasPerPage && Number.isNaN(perPage)) || (!hasPerPage && hasLimit && Number.isNaN(perPage))) {
+        return res.status(400).json({ error: 'Invalid pagination parameters: _page, _per_page, and _limit must be positive integers' });
+    }
+
+    try {
+        const where = {
+            status: isAdminPreview
+                ? { statusName: { not: 'Archived' } }
+                : { statusName: 'Approved' },
+            accomplishment: {
+                userId: req.params.id,
+                publicationConsent: { in: ['full_name', 'general_terms'] }
+            }
+        };
+        const orderBy = [{ createdAt: 'desc' }];
+        const select = getHallOfFameSelect(isAdminPreview, true);
+
+        let payload;
+        if (page !== undefined && perPage !== undefined) {
+            const skip = (page - 1) * perPage;
+            const [data, totalItems] = await Promise.all([
+                prisma.hallOfFame.findMany({ where, orderBy, skip, take: perPage, select }),
+                prisma.hallOfFame.count({ where })
+            ]);
+            const totalPages = Math.ceil(totalItems / perPage);
+            payload = {
+                first: 1,
+                prev: page > 1 ? page - 1 : null,
+                next: page < totalPages ? page + 1 : null,
+                last: totalPages,
+                pages: totalPages,
+                items: totalItems,
+                data: formatOutput('hallOfFame', data)
+            };
+        } else if (perPage !== undefined) {
+            const [data, totalItems] = await Promise.all([
+                prisma.hallOfFame.findMany({ where, orderBy, take: perPage, select }),
+                prisma.hallOfFame.count({ where })
+            ]);
+            payload = {
+                items: totalItems,
+                data: formatOutput('hallOfFame', data)
+            };
+        } else {
+            const data = await prisma.hallOfFame.findMany({ where, orderBy, select });
+            payload = formatOutput('hallOfFame', data);
+        }
+
+        if (isAdminPreview) {
+            res.set('Cache-Control', 'private, no-store');
+        }
+        return res.json(payload);
+    } catch (error) {
+        console.error('GET /api/users/:id/hall-of-fame failed:', error);
+        return res.status(500).json({ error: 'Failed to fetch user Hall of Fame entries' });
+    }
+});
+
+app.get('/api/hallOfFame', async (req, res) => {
+    const adminActor = getOptionalAdmin(req);
+    const previewFlag = req.query.preview === 'true' || req.query.preview === '1';
+    const isAdminPreview = Boolean(adminActor) && previewFlag;
+    const bypassPublicCache = isAdminPreview || req.query.preview !== undefined;
+
+    if (hasForbiddenHallOfFameQueryParam(req.query, isAdminPreview)) {
+        return res.status(403).json({ error: 'Forbidden: Filtering, sorting, or including private relations is not allowed' });
+    }
+
+    const hasPage = req.query._page !== undefined;
+    const hasPerPage = req.query._per_page !== undefined;
+    const hasLimit = req.query._limit !== undefined;
+    const page = hasPage ? parsePositiveIntParam(req.query._page) : undefined;
+    const perPage = hasPerPage
+        ? parsePositiveIntParam(req.query._per_page)
+        : (hasLimit ? parsePositiveIntParam(req.query._limit) : undefined);
+
+    if ((hasPage && Number.isNaN(page)) || (hasPerPage && Number.isNaN(perPage)) || (!hasPerPage && hasLimit && Number.isNaN(perPage))) {
+        return res.status(400).json({ error: 'Invalid pagination parameters: _page, _per_page, and _limit must be positive integers' });
+    }
+    if (hasPerPage && hasLimit && Number.isNaN(parsePositiveIntParam(req.query._limit))) {
+        return res.status(400).json({ error: 'Invalid pagination parameter: _limit must be a positive integer' });
+    }
+
+    const whereValidationError = validateWhereQueryParam(req.query._where);
+    if (whereValidationError) {
+        return res.status(400).json({ error: whereValidationError });
+    }
+
+    if (!bypassPublicCache && getCachedResponse(req, res, 'hallOfFame')) {
+        return;
+    }
+
+    try {
+        const parseQuery = { ...req.query };
+        delete parseQuery.preview;
+        const clientWhere = parseWhere(parseQuery, 'hallOfFame');
+        const orderBy = parseSort(req.query._sort) || [{ createdAt: 'desc' }];
+
+        if (
+            containsForbiddenHallOfFameObjectKey(clientWhere, isAdminPreview) ||
+            containsForbiddenHallOfFameObjectKey(orderBy, isAdminPreview) ||
+            hasDisallowedHallOfFameNestedFieldInWhere(clientWhere) ||
+            hasDisallowedHallOfFameNestedFieldInOrderBy(orderBy)
+        ) {
+            return res.status(403).json({ error: 'Forbidden: Filtering, sorting, or including private relations is not allowed' });
+        }
+
+        const visibilityWhere = isAdminPreview
+            ? { status: { statusName: { not: 'Archived' } } }
+            : { status: { statusName: 'Approved' } };
+
+        const where = Object.keys(clientWhere).length > 0
+            ? { AND: [clientWhere, visibilityWhere] }
+            : visibilityWhere;
+
+        const includeRelations = String(req.query._include ?? '').trim().toLowerCase() !== 'none';
+        const select = getHallOfFameSelect(isAdminPreview, includeRelations);
+
+        const isPaginated = page !== undefined && perPage !== undefined;
+        let payload;
+
+        if (isPaginated) {
+            const skip = (page - 1) * perPage;
+            const take = perPage;
+            const [data, totalItems] = await Promise.all([
+                prisma.hallOfFame.findMany({
+                    where,
+                    orderBy,
+                    skip,
+                    take,
+                    select
+                }),
+                prisma.hallOfFame.count({ where })
+            ]);
+            const totalPages = Math.ceil(totalItems / perPage);
+            payload = {
+                first: 1,
+                prev: page > 1 ? page - 1 : null,
+                next: page < totalPages ? page + 1 : null,
+                last: totalPages,
+                pages: totalPages,
+                items: totalItems,
+                data: formatOutput('hallOfFame', data)
+            };
+        } else if (perPage !== undefined) {
+            const [data, totalItems] = await Promise.all([
+                prisma.hallOfFame.findMany({
+                    where,
+                    orderBy,
+                    take: perPage,
+                    select
+                }),
+                prisma.hallOfFame.count({ where })
+            ]);
+            payload = {
+                items: totalItems,
+                data: formatOutput('hallOfFame', data)
+            };
+        } else {
+            const data = await prisma.hallOfFame.findMany({
+                where,
+                orderBy,
+                select
+            });
+            payload = formatOutput('hallOfFame', data);
+        }
+
+        if (bypassPublicCache) {
+            res.set('Cache-Control', 'private, no-store');
+            return res.json(payload);
+        }
+        return sendAndCacheResponse(req, res, 'hallOfFame', payload);
+    } catch (error) {
+        console.error('GET /api/hallOfFame failed:', error);
+        if (error.name === 'PrismaClientValidationError' || error.code?.startsWith('P20')) {
+            return res.status(400).json({ error: `Invalid query parameters: ${error.message}` });
+        }
+        return res.status(500).json({ error: 'Failed to fetch hallOfFame' });
+    }
+});
+
+app.get('/api/hallOfFame/:id', async (req, res) => {
+    const adminActor = getOptionalAdmin(req);
+    const previewFlag = req.query.preview === 'true' || req.query.preview === '1';
+    const isAdminPreview = Boolean(adminActor) && previewFlag;
+    const bypassPublicCache = isAdminPreview || req.query.preview !== undefined;
+
+    if (hasForbiddenHallOfFameQueryParam(req.query, isAdminPreview)) {
+        return res.status(403).json({ error: 'Forbidden: Filtering, sorting, or including private relations is not allowed' });
+    }
+
+    const whereValidationError = validateWhereQueryParam(req.query._where);
+    if (whereValidationError) {
+        return res.status(400).json({ error: whereValidationError });
+    }
+
+    try {
+        const parseQuery = { ...req.query };
+        delete parseQuery.preview;
+        const clientWhere = parseWhere(parseQuery, 'hallOfFame');
+        const orderBy = parseSort(req.query._sort);
+        if (
+            containsForbiddenHallOfFameObjectKey(clientWhere, isAdminPreview) ||
+            containsForbiddenHallOfFameObjectKey(orderBy, isAdminPreview) ||
+            hasDisallowedHallOfFameNestedFieldInWhere(clientWhere) ||
+            hasDisallowedHallOfFameNestedFieldInOrderBy(orderBy)
+        ) {
+            return res.status(403).json({ error: 'Forbidden: Filtering, sorting, or including private relations is not allowed' });
+        }
+
+        if (!bypassPublicCache && getCachedResponse(req, res, 'hallOfFame')) {
+            return;
+        }
+
+        const visibilityWhere = isAdminPreview
+            ? { status: { statusName: { not: 'Archived' } } }
+            : { status: { statusName: 'Approved' } };
+
+        const includeRelations = String(req.query._include ?? '').trim().toLowerCase() !== 'none';
+        const select = getHallOfFameSelect(isAdminPreview, includeRelations);
+
+        const item = await prisma.hallOfFame.findFirst({
+            where: {
+                AND: [
+                    { id: req.params.id },
+                    visibilityWhere
+                ]
+            },
+            select
+        });
+
+        if (!item) {
+            if (bypassPublicCache) {
+                res.set('Cache-Control', 'private, no-store');
+            }
+            return res.status(404).json({ error: 'Hall of Fame entry not found' });
+        }
+
+        const formatted = formatOutput('hallOfFame', item);
+        if (bypassPublicCache) {
+            res.set('Cache-Control', 'private, no-store');
+            return res.json(formatted);
+        }
+        return sendAndCacheResponse(req, res, 'hallOfFame', formatted);
+    } catch (error) {
+        console.error(`GET /api/hallOfFame/${req.params.id} failed:`, error);
+        return res.status(500).json({ error: 'Failed to fetch hallOfFame item' });
+    }
+});
+
+app.use('/api/hallOfFame', (req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+        res.set('Allow', 'GET, HEAD');
+        return res.status(405).json({ error: 'Method Not Allowed: Hall of Fame is read-only' });
+    }
+    return next();
+});
+
 // Generic GET all
 app.get('/api/:table', async (req, res, next) => {
     const { table } = req.params;
     const modelName = tableToModel[table] || tableToModel[table?.toLowerCase()];
     if (!modelName) return next();
+
+    if (hasForbiddenGenericQueryParam(req.query)) {
+        return res.status(403).json({ error: 'Forbidden: Filtering or sorting on private relations is not allowed' });
+    }
 
     // Check feed cache for heavy feed catalog requests (/api/bulletins, /api/events)
     if (getCachedResponse(req, res, modelName)) {
@@ -3084,6 +5883,9 @@ app.get('/api/:table', async (req, res, next) => {
 
         const where = parseWhere(req.query, modelName);
         const orderBy = parseSort(req.query._sort);
+        if (containsForbiddenRelationKey(where) || containsForbiddenRelationKey(orderBy)) {
+            return res.status(403).json({ error: 'Forbidden: Filtering or sorting on private relations is not allowed' });
+        }
         const includes = resolveQueryIncludes(modelName, req.query, { isDetail: false });
 
         const page = req.query._page ? parseInt(req.query._page, 10) : undefined;
@@ -3152,6 +5954,10 @@ app.get('/api/:table/:id', async (req, res, next) => {
     const { table, id } = req.params;
     const modelName = tableToModel[table] || tableToModel[table?.toLowerCase()];
     if (!modelName) return next();
+
+    if (hasForbiddenGenericQueryParam(req.query)) {
+        return res.status(403).json({ error: 'Forbidden: Filtering, sorting, or including private relations is not allowed' });
+    }
 
     // Check feed cache for heavy feed requests (/api/bulletins/:id, /api/events/:id)
     if (getCachedResponse(req, res, modelName)) {
@@ -3891,4 +6697,4 @@ if (CLASSIFIER_INTERVAL_MINUTES > 0) {
     console.log(`[Classifier] CLASSIFIER_INTERVAL_MINUTES is ${CLASSIFIER_INTERVAL_MINUTES} (<= 0). Classification and auto-registration logic are disabled.`);
 }
 
-export { autoApprovePendingUsers, classifyPendingBulletins, runClassifierTasks };
+export { autoApprovePendingUsers, classifyPendingBulletins, runClassifierTasks, sanitizeFts5Query, awardHallOfFameAchievement };

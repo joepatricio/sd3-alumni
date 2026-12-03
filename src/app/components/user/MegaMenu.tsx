@@ -12,6 +12,7 @@ export function MegaMenu({ isOpen, onClose }: MegaMenuProps) {
     { label: 'Alumni Directory', href: '/directory' },
     { label: 'Events', href: '/events' },
     { label: 'Bulletin', href: '/bulletin' },
+    { label: 'Hall of Fame', href: '/hall-of-fame' },
     { label: 'About', href: '/about' },
     { label: 'User Manual', href: '/uploads/USER_MANUAL.pdf' }
   ];
@@ -23,13 +24,13 @@ export function MegaMenu({ isOpen, onClose }: MegaMenuProps) {
   return (
     <div className="fixed top-[60px] left-0 right-0 bg-white shadow-xl z-45 max-h-[calc(100vh-60px)] overflow-y-auto">
       <div className="max-w-6xl mx-auto px-4 md:px-8 py-8">
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-8 items-start">
           {/* Main Navigation */}
-          <div>
+          <div className="flex flex-col">
             <h3 className="text-brand-primary font-bold text-lg mb-4 uppercase tracking-wide">
               Navigate
             </h3>
-            <ul className="space-y-3">
+            <ul className="grid grid-cols-2 gap-x-6 gap-y-3">
               {navigation.map((link) => (
                 <li key={link.label}>
                   <Link
@@ -38,30 +39,30 @@ export function MegaMenu({ isOpen, onClose }: MegaMenuProps) {
                     rel={link.href.startsWith('http') || link.href.startsWith('/uploads/') ? 'noopener noreferrer' : undefined}
                     reloadDocument={link.href.startsWith('/uploads/')}
                     onClick={onClose}
-                    className="text-gray-700 hover:text-brand-primary transition-colors text-lg font-medium block"
+                    className="text-gray-700 hover:text-brand-primary transition-colors text-base font-medium block"
                   >
                     {link.label}
                   </Link>
                 </li>
               ))}
-              <li>
-                <Link
-                  to="/donate"
-                  onClick={onClose}
-                  className="inline-block bg-brand-accent text-white px-6 py-2 rounded-full hover:bg-brand-accent-hover transition-colors font-semibold mt-2"
-                >
-                  Donate
-                </Link>
-              </li>
             </ul>
+            <div className="mt-5">
+              <Link
+                to="/donate"
+                onClick={onClose}
+                className="inline-block bg-brand-accent text-white px-6 py-2 rounded-full hover:bg-brand-accent-hover transition-colors font-semibold"
+              >
+                Donate
+              </Link>
+            </div>
           </div>
 
-          {/* Resources */}
-          <div>
+          {/* Follow Us */}
+          <div className="flex flex-col">
             <h3 className="text-brand-primary font-bold text-lg mb-4 uppercase tracking-wide">
               Follow Us
             </h3>
-            <div className="grid grid-cols-2 gap-3 mb-8">
+            <div className="grid grid-cols-2 gap-3">
               {SOCIAL_LINKS.map((social) => (
                 <a
                   key={social.label}
@@ -70,8 +71,8 @@ export function MegaMenu({ isOpen, onClose }: MegaMenuProps) {
                   rel="noopener noreferrer"
                   className="flex items-center gap-3 p-3 bg-gray-100 rounded-lg hover:bg-brand-primary transition-colors group"
                 >
-                  <social.icon className="w-5 h-5 text-gray-700 group-hover:text-white" />
-                  <span className="text-sm font-medium text-gray-700 group-hover:text-white">
+                  <social.icon className="w-5 h-5 text-gray-700 group-hover:text-white shrink-0" />
+                  <span className="text-sm font-medium text-gray-700 group-hover:text-white truncate">
                     {social.label}
                   </span>
                 </a>
@@ -79,12 +80,12 @@ export function MegaMenu({ isOpen, onClose }: MegaMenuProps) {
             </div>
           </div>
 
-          {/* Follow Us & Contact */}
-          <div>
-            <div className="bg-gray-50 p-4 rounded-lg">
-              <h4 className="text-brand-primary font-bold mb-3 uppercase tracking-wide text-sm">
-                Contact
-              </h4>
+          {/* Contact */}
+          <div className="flex flex-col">
+            <h3 className="text-brand-primary font-bold text-lg mb-4 uppercase tracking-wide">
+              Contact
+            </h3>
+            <div className="bg-gray-50 p-4 rounded-lg border border-gray-100">
               <div className="space-y-2 text-sm text-gray-600">
                 <div className="flex items-start gap-2">
                   <MapPin className="w-4 h-4 mt-0.5 flex-shrink-0 text-brand-primary" />

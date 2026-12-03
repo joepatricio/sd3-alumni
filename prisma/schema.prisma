@@ -8,10 +8,11 @@ datasource db {
 }
 
 model Degree {
-  id         String    @id @default(uuid())
+  id         String       @id @default(uuid())
   degreeName String
   degreeAbbr String
   profiles   Profile[]
+  hallOfFame HallOfFame[]
 }
 
 model ConnectionStatus {
@@ -27,9 +28,10 @@ model EventStatus {
 }
 
 model ContentStatus {
-  id         String     @id @default(uuid())
+  id         String       @id @default(uuid())
   statusName String
   bulletins  Bulletin[]
+  hallOfFame HallOfFame[]
 }
 
 model UserStatus {
@@ -63,6 +65,18 @@ model NotificationType {
   notifications        Notification[]
 }
 
+model AccomplishmentStatus {
+  id              String           @id @default(uuid())
+  statusName      String
+  accomplishments Accomplishment[]
+}
+
+model AccomplishmentCategory {
+  id              String           @id @default(uuid())
+  categoryName    String
+  accomplishments Accomplishment[]
+}
+
 model User {
   id              String  @id @default(uuid())
   userStatusId    String
@@ -87,9 +101,10 @@ model User {
 
   rsvps         UserRsvp[]
   achievements  UserAchievement[]
-  bulletinLikes BulletinLike[]
-  commentLikes  CommentLike[]
-  notifications Notification[]
+  bulletinLikes   BulletinLike[]
+  commentLikes    CommentLike[]
+  notifications   Notification[]
+  accomplishments Accomplishment[]
 
   @@index([userStatusId])
   @@index([profileStatusId])
@@ -219,9 +234,11 @@ model Admin {
   passwordHash String
   lastLogin    DateTime @default(now())
 
-  bulletins Bulletin[]
-  events    Event[]
-  records   Record[]
+  bulletins       Bulletin[]
+  events          Event[]
+  records         Record[]
+  accomplishments Accomplishment[]
+  hallOfFame      HallOfFame[]
 }
 
 model BulletinCategory {
@@ -406,4 +423,74 @@ model HeroGallery {
   updatedAt DateTime @updatedAt
 
   @@index([blacklist])
+}
+
+model Accomplishment {
+  id                       String    @id @default(uuid())
+  userId                   String
+  accomplishmentStatusId   String
+  accomplishmentCategoryId String
+  submissionBatchId        String
+  title                    String
+  details                  String?
+  submittedAt              DateTime  @default(now())
+  reviewDate               DateTime?
+  adminId                  String?
+  adminNotes               String?
+
+  // Form snapshot fields
+  contactPhone             String?
+  educationStatus          String?
+  educationStatusOther     String?
+  publicationConsent       String    // "full_name" | "general_terms" | "internal_only"
+
+  // Optional structured Board / Licensure Exam fields
+  isBoardExam              Boolean   @default(false)
+  examName                 String?
+  examYear                 Int?
+  boardRank                Int?
+  boardRating              Float?
+
+  // Optional single-attachment metadata (0 or 1 per entry)
+  attachmentPath           String?
+  attachmentOriginalName   String?
+  attachmentMimeType       String?
+  attachmentSize           Int?
+
+  user       User                   @relation(fields: [userId], references: [id])
+  admin      Admin?                 @relation(fields: [adminId], references: [id])
+  status     AccomplishmentStatus   @relation(fields: [accomplishmentStatusId], references: [id])
+  category   AccomplishmentCategory @relation(fields: [accomplishmentCategoryId], references: [id])
+  hallOfFame HallOfFame[]
+
+  @@index([userId, submittedAt])
+  @@index([accomplishmentStatusId, submittedAt])
+  @@index([accomplishmentCategoryId])
+  @@index([isBoardExam, boardRank])
+  @@index([submissionBatchId])
+}
+
+model HallOfFame {
+  id               String    @id @default(uuid())
+  adminId          String?
+  adminNotes       String?
+  accomplishmentId String?
+  contentStatusId  String
+  degreeId         String?
+  createdAt        DateTime  @default(now())
+  reviewDate       DateTime?
+  title            String
+  readTimeMinutes  Int       @default(3)
+  content          String
+  bannerImage      String?
+
+  admin          Admin?          @relation(fields: [adminId], references: [id])
+  accomplishment Accomplishment? @relation(fields: [accomplishmentId], references: [id])
+  status         ContentStatus   @relation(fields: [contentStatusId], references: [id])
+  degree         Degree?         @relation(fields: [degreeId], references: [id])
+
+  @@index([createdAt])
+  @@index([contentStatusId, createdAt])
+  @@index([degreeId, createdAt])
+  @@index([accomplishmentId])
 }

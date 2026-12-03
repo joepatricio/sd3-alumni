@@ -21,8 +21,10 @@ import {
 import {
     readAdminContentFilters,
     writeAdminContentFilters,
+    type AdminContentType,
     type ContentSortKey,
 } from '@components/admin/adminFilterStorage';
+import type { ConsentedAccomplishmentSummary } from '@/app/views/api';
 import { startOfWeek, endOfWeek, startOfMonth, endOfMonth, startOfYear, endOfYear, format } from 'date-fns';
 
 type ContentColumnKey = 'title' | 'category' | 'author' | 'date' | 'status';
@@ -44,7 +46,7 @@ export interface ContentItem {
     author: string;
     authorId?: string;
     date: string;
-    type: 'Event' | 'Bulletin';
+    type: AdminContentType;
     status: string;
     description: string;
     rawDate: number;
@@ -54,6 +56,12 @@ export interface ContentItem {
     isSuspended: boolean;
     isDeactivated?: boolean;
     adminNotes?: string | null;
+    degreeId?: string | null;
+    bannerImage?: string | null;
+    content?: string;
+    readTimeMinutes?: number;
+    accomplishmentId?: string | null;
+    accomplishment?: ConsentedAccomplishmentSummary | null;
 }
 
 const getStatusClass = (category: string) => {
@@ -84,6 +92,8 @@ const getCategoryClass = (category: string) => {
 interface ContentTableRowProps {
     item: ContentItem;
     visibleColumns: Record<ContentColumnKey, boolean>;
+    hideAuthorColumn?: boolean;
+    categoryBadgeClassName?: (value: string) => string;
     openStatusModal: (item: ContentItem, targetStatus?: string) => void;
     setEditingItem: (item: ContentItem) => void;
 }
@@ -91,9 +101,30 @@ interface ContentTableRowProps {
 const ContentTableRow = memo(({
     item,
     visibleColumns,
+    hideAuthorColumn = false,
+    categoryBadgeClassName,
     openStatusModal,
     setEditingItem,
 }: ContentTableRowProps) => {
+    const encodedId = encodeURIComponent(item.id);
+    const detailPath =
+        item.type === 'Bulletin'
+            ? `/bulletin/${encodedId}`
+            : item.type === 'HallOfFame'
+                ? `/hall-of-fame/${encodedId}`
+                : `/events/${encodedId}`;
+
+    const previewPath =
+        item.type === 'Bulletin'
+            ? `/admin/preview/bulletin/${encodedId}`
+            : item.type === 'HallOfFame'
+                ? `/admin/preview/hall-of-fame/${encodedId}`
+                : `/admin/preview/event/${encodedId}`;
+
+    const badgeClass = categoryBadgeClassName
+        ? categoryBadgeClassName(item.category).replace(/\bhover:\S+/g, '').trim()
+        : getCategoryClass(item.category);
+
     return (
         <tr className="border-t divide-x divide-gray-100">
             {visibleColumns.title && (
@@ -101,7 +132,7 @@ const ContentTableRow = memo(({
                     <div className="flex items-stretch justify-between gap-2 min-w-0">
                         <div className="flex-1 min-w-0 py-4 flex flex-col justify-center">
                             <Link
-                                to={`/${item.type === 'Bulletin' ? 'bulletin' : 'events'}/${item.id}`}
+                                to={detailPath}
                                 className="text-gray-900 hover:text-brand-primary hover:underline font-semibold truncate w-fit max-w-full"
                                 title={item.title}
                             >
@@ -110,7 +141,7 @@ const ContentTableRow = memo(({
                             <div className="text-xs text-gray-500 truncate" title={item.description || ''}>{item.description}</div>
                         </div>
                         <Link
-                            to={`/admin/preview/${item.type === 'Bulletin' ? 'bulletin' : 'event'}/${item.id}`}
+                            to={previewPath}
                             className="flex items-center justify-center self-stretch px-1 text-gray-400 hover:text-brand-primary transition-colors shrink-0"
                             title="Preview as Approved"
                         >
@@ -123,13 +154,13 @@ const ContentTableRow = memo(({
                 <td className="px-6 py-4 whitespace-nowrap">
                     <span
                         title={item.category}
-                        className={`inline-flex items-center justify-center rounded-full border w-30 px-2.5 py-1 text-xs font-semibold ${getCategoryClass(item.category)}`}
+                        className={`inline-flex items-center justify-center rounded-full border w-30 px-2.5 py-1 text-xs font-semibold ${badgeClass}`}
                     >
                         <span className="truncate">{item.category}</span>
                     </span>
                 </td>
             )}
-            {visibleColumns.author && (
+            {!hideAuthorColumn && visibleColumns.author && (
                 <td className="px-6 py-0 w-48 max-w-[200px]">
                     <div className="flex items-stretch justify-between gap-2 min-w-0">
                         <div className="flex items-center gap-2 flex-1 min-w-0 py-4">
@@ -209,12 +240,13 @@ ContentTableRow.displayName = 'ContentTableRow';
 interface AdminContentTableProps {
     title: string;
     description: string;
-    contentType: 'Event' | 'Bulletin';
+    contentType: AdminContentType;
     fetchData: (params: {
         page: number,
         perPage: number,
         search: string,
         searchAuthor?: string,
+        searchContent?: string,
         searchStartDate?: string,
         searchEndDate?: string,
         status: string,
@@ -229,6 +261,14 @@ interface AdminContentTableProps {
     assignableStatuses?: string[];
     categories?: string[];
     onStatusChange?: (id: string, newStatus: string, adminNotes?: string | null) => void | Promise<void>;
+    hideAuthorColumn?: boolean;
+    hideAccountScopeFilter?: boolean;
+    secondarySearchMode?: 'author' | 'content';
+    categoryLabel?: string;
+    categoryBadgeClassName?: (value: string) => string;
+    headerActions?: React.ReactNode;
+    renderEditModal?: (item: ContentItem | null, onClose: () => void, onSaved: () => void) => React.ReactNode;
+    refreshTrigger?: number;
 }
 
 export function AdminContentTable({
@@ -239,13 +279,38 @@ export function AdminContentTable({
     statuses = ["All", "Pending", "Approved", "Rejected"],
     assignableStatuses,
     categories,
-    onStatusChange
+    onStatusChange,
+    hideAuthorColumn = false,
+    hideAccountScopeFilter = false,
+    secondarySearchMode = 'author',
+    categoryLabel,
+    categoryBadgeClassName,
+    headerActions,
+    renderEditModal,
+    refreshTrigger = 0,
 }: AdminContentTableProps) {
+    const contentLabel = contentType === 'HallOfFame' ? 'Hall of Fame Entry' : contentType;
+    const contentLabelPlural = contentType === 'HallOfFame' ? 'Hall of Fame Entries' : `${contentType}s`;
+    const resolvedCategoryLabel = categoryLabel || 'Category';
+    const dateColumnLabel = contentType === 'Event'
+        ? 'Event Date'
+        : contentType === 'HallOfFame'
+            ? 'Date Created'
+            : 'Date Submitted';
+
+    const selectableCategories = useMemo(
+        () => (categories || []).filter((cat) => cat !== 'All'),
+        [categories]
+    );
+
     const [searchParams, setSearchParams] = useSearchParams();
     const [initialFilters] = useState(() =>
         readAdminContentFilters(contentType, {
             allowedStatuses: statuses,
             allowedCategories: categories,
+            allowedSortKeys: hideAuthorColumn
+                ? ['title', 'category', 'date', 'rawDate', 'status']
+                : undefined,
         })
     );
 
@@ -260,11 +325,16 @@ export function AdminContentTable({
     const [totalItems, setTotalItems] = useState(0);
     const [isLoading, setIsLoading] = useState(false);
     const [editingItem, setEditingItem] = useState<ContentItem | null>(null);
+    const [refreshKey, setRefreshKey] = useState(0);
+    const [activeTab, setActiveTab] = useState(() =>
+        urlTab && statuses.includes(urlTab) ? urlTab : initialFilters.activeTab
+    );
 
     // Status Change Modal State
     const [statusModalItem, setStatusModalItem] = useState<ContentItem | null>(null);
     const [statusModalTarget, setStatusModalTarget] = useState<string>('');
     const [statusModalNote, setStatusModalNote] = useState<string>('');
+    const [isSavingStatus, setIsSavingStatus] = useState(false);
 
     const openStatusModal = useCallback((item: ContentItem, targetStatus?: string) => {
         setStatusModalItem(item);
@@ -273,29 +343,40 @@ export function AdminContentTable({
     }, []);
 
     const handleSaveStatusModal = async () => {
-        if (!statusModalItem) return;
+        if (!statusModalItem || isSavingStatus) return;
         const noteToSend = statusModalNote.trim() ? statusModalNote.trim() : null;
+        setIsSavingStatus(true);
         try {
             if (onStatusChange) {
                 await onStatusChange(statusModalItem.id, statusModalTarget, noteToSend);
             }
-            setData(prev => prev.map(item => item.id === statusModalItem.id ? {
-                ...item,
-                status: statusModalTarget,
-                adminNotes: noteToSend
-            } : item));
-            toast.success(`${contentType} status updated to ${statusModalTarget}`);
+            const staysInActiveTab =
+                activeTab === 'All' ||
+                (activeTab === 'For Review'
+                    ? (statusModalTarget === 'Flagged' || statusModalTarget === 'Pending')
+                    : activeTab === statusModalTarget);
+
+            if (staysInActiveTab) {
+                setData(prev => prev.map(item => item.id === statusModalItem.id ? {
+                    ...item,
+                    status: statusModalTarget,
+                    adminNotes: noteToSend
+                } : item));
+            } else {
+                setData(prev => prev.filter(item => item.id !== statusModalItem.id));
+                setTotalItems(prev => Math.max(0, prev - 1));
+                setRefreshKey(k => k + 1);
+            }
+            toast.success(`${contentLabel} status updated to ${statusModalTarget}`);
             setStatusModalItem(null);
         } catch (err) {
             console.error("Failed to update status", err);
-            toast.error("Failed to update status");
+            const backendError = axios.isAxiosError(err) ? err.response?.data?.error : undefined;
+            toast.error(typeof backendError === 'string' && backendError ? backendError : "Failed to update status");
+        } finally {
+            setIsSavingStatus(false);
         }
     };
-
-
-    const [activeTab, setActiveTab] = useState(() =>
-        urlTab && statuses.includes(urlTab) ? urlTab : initialFilters.activeTab
-    );
 
     // Search & Filter state
     const [searchName, setSearchName] = useState(initialFilters.searchName);
@@ -337,17 +418,28 @@ export function AdminContentTable({
     });
 
     // Column Visibility (all columns shown by default)
-    const tableColumns = useMemo<readonly ColumnOption<ContentColumnKey>[]>(() => [
-        { key: 'title', label: 'Title' },
-        { key: 'category', label: 'Category' },
-        { key: 'author', label: 'Author' },
-        { key: 'date', label: contentType === 'Event' ? 'Event Date' : 'Date Submitted' },
-        { key: 'status', label: 'Status' },
-    ], [contentType]);
+    const tableColumns = useMemo<readonly ColumnOption<ContentColumnKey>[]>(() => {
+        const cols: ColumnOption<ContentColumnKey>[] = [
+            { key: 'title', label: 'Title' },
+            { key: 'category', label: resolvedCategoryLabel },
+        ];
+        if (!hideAuthorColumn) {
+            cols.push({ key: 'author', label: 'Author' });
+        }
+        cols.push(
+            { key: 'date', label: dateColumnLabel },
+            { key: 'status', label: 'Status' },
+        );
+        return cols;
+    }, [resolvedCategoryLabel, hideAuthorColumn, dateColumnLabel]);
 
-    const [visibleColumns, setVisibleColumns] = useState<Record<ContentColumnKey, boolean>>(() =>
-        createDefaultColumnVisibility(tableColumns)
-    );
+    const [visibleColumns, setVisibleColumns] = useState<Record<ContentColumnKey, boolean>>(() => ({
+        title: true,
+        category: true,
+        author: !hideAuthorColumn,
+        date: true,
+        status: true,
+    }));
 
     const visibleColumnsRef = useRef(visibleColumns);
     useEffect(() => {
@@ -362,7 +454,7 @@ export function AdminContentTable({
     const handleToggleColumn = useCallback((key: ContentColumnKey) => {
         const current = visibleColumnsRef.current;
         const currentlyVisible = current[key];
-        const visibleCount = Object.values(current).filter(Boolean).length;
+        const visibleCount = tableColumns.filter(col => current[col.key]).length;
         if (currentlyVisible && visibleCount <= 1) return;
         const nextVisible = !currentlyVisible;
         const nextColumns = { ...current, [key]: nextVisible };
@@ -373,13 +465,16 @@ export function AdminContentTable({
             sortConfigRef.current = null;
             setSortConfig(null);
         }
-    }, []);
+    }, [tableColumns]);
 
     const handleShowAllColumns = useCallback(() => {
-        const allVisible = createDefaultColumnVisibility(tableColumns);
+        const allVisible = {
+            ...createDefaultColumnVisibility(tableColumns),
+            ...(hideAuthorColumn ? { author: false } : {}),
+        } as Record<ContentColumnKey, boolean>;
         visibleColumnsRef.current = allVisible;
         setVisibleColumns(allVisible);
-    }, [tableColumns]);
+    }, [tableColumns, hideAuthorColumn]);
 
     useEffect(() => {
         const tab = searchParams.get('tab');
@@ -435,6 +530,17 @@ export function AdminContentTable({
             : <ArrowDown size={14} className="text-gray-700 shrink-0" />;
     };
 
+    const syncSecondaryContentSort = (nextSecondary: string, prevSecondary: string) => {
+        if (secondarySearchMode !== 'content') return;
+        const trimmedNext = nextSecondary.trim();
+        const trimmedPrev = prevSecondary.trim();
+        if (trimmedNext && trimmedNext !== trimmedPrev) {
+            setSortConfig(null);
+        } else if (!trimmedNext && trimmedPrev && sortConfig === null) {
+            setSortConfig({ key: 'date', direction: 'desc' });
+        }
+    };
+
     const applyQuickFilter = (filter: 'this_week' | 'this_month' | 'this_year' | 'all') => {
         const now = new Date();
         let start = '';
@@ -458,6 +564,7 @@ export function AdminContentTable({
         setSearchEndDate(end);
 
         // Automatically apply filters
+        syncSecondaryContentSort(searchAuthor, appliedSearchAuthor);
         setAppliedSearchName(searchName);
         setAppliedSearchAuthor(searchAuthor);
         setAppliedSearchStartDate(start);
@@ -507,6 +614,7 @@ export function AdminContentTable({
     ]);
 
     const handleApplyFilters = () => {
+        syncSecondaryContentSort(searchAuthor, appliedSearchAuthor);
         setAppliedSearchName(searchName);
         setAppliedSearchAuthor(searchAuthor);
         setAppliedSearchStartDate(searchStartDate);
@@ -532,6 +640,9 @@ export function AdminContentTable({
         setAppliedDatePreset('all');
         setAppliedSearchCategories(['All']);
         setAppliedAccountScope(['All']);
+        if (secondarySearchMode === 'content' && sortConfig === null) {
+            setSortConfig({ key: 'date', direction: 'desc' });
+        }
         setCurrentPage(1);
         if (searchParams.has('start') || searchParams.has('end')) {
             const nextParams = new URLSearchParams(searchParams);
@@ -544,10 +655,10 @@ export function AdminContentTable({
     const handleExportCSV = () => {
         const csvColumns: Array<{ header: string; getValue: (c: ContentItem) => unknown }> = [];
         if (visibleColumns.title) csvColumns.push({ header: 'Title', getValue: (c) => c.title });
-        if (visibleColumns.category) csvColumns.push({ header: 'Category', getValue: (c) => c.category });
-        if (visibleColumns.author) csvColumns.push({ header: 'Author', getValue: (c) => c.author });
+        if (visibleColumns.category) csvColumns.push({ header: resolvedCategoryLabel, getValue: (c) => c.category });
+        if (!hideAuthorColumn && visibleColumns.author) csvColumns.push({ header: 'Author', getValue: (c) => c.author });
         if (visibleColumns.date) csvColumns.push({ header: 'Date', getValue: (c) => formatDate(c.date, 'long') });
-        csvColumns.push({ header: 'Type', getValue: (c) => c.type });
+        csvColumns.push({ header: 'Type', getValue: (c) => (c.type === 'HallOfFame' ? 'Hall of Fame' : c.type) });
         if (visibleColumns.status) csvColumns.push({ header: 'Status', getValue: (c) => c.status });
 
         const headers = csvColumns.map((col) => col.header);
@@ -560,15 +671,14 @@ export function AdminContentTable({
         const link = document.createElement('a');
         const url = URL.createObjectURL(blob);
         link.href = url;
-        link.download = `${contentType.toLowerCase()}s_export_${new Date().toISOString().split('T')[0]}.csv`;
+        const filePrefix = contentType === 'HallOfFame' ? 'hall_of_fame' : `${contentType.toLowerCase()}s`;
+        link.download = `${filePrefix}_export_${new Date().toISOString().split('T')[0]}.csv`;
         link.style.visibility = 'hidden';
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
         setTimeout(() => URL.revokeObjectURL(url), 1000);
     };
-
-    const [refreshKey, setRefreshKey] = useState(0);
 
     useEffect(() => {
         const controller = new AbortController();
@@ -579,12 +689,13 @@ export function AdminContentTable({
                     page: currentPage,
                     perPage: itemsPerPage,
                     search: appliedSearchName,
-                    searchAuthor: appliedSearchAuthor,
+                    searchAuthor: secondarySearchMode === 'content' ? undefined : appliedSearchAuthor,
+                    searchContent: secondarySearchMode === 'content' ? appliedSearchAuthor : undefined,
                     searchStartDate: appliedSearchStartDate,
                     searchEndDate: appliedSearchEndDate,
                     status: activeTab,
                     categories: appliedSearchCategories,
-                    accountScope: appliedAccountScope,
+                    accountScope: hideAccountScopeFilter ? undefined : appliedAccountScope,
                     sort: sortConfig,
                     signal: controller.signal
                 });
@@ -610,7 +721,7 @@ export function AdminContentTable({
         };
         load();
         return () => controller.abort();
-    }, [currentPage, itemsPerPage, appliedSearchName, appliedSearchAuthor, appliedSearchStartDate, appliedSearchEndDate, appliedSearchCategories, appliedAccountScope, activeTab, sortConfig, fetchData, refreshKey]);
+    }, [currentPage, itemsPerPage, appliedSearchName, appliedSearchAuthor, appliedSearchStartDate, appliedSearchEndDate, appliedSearchCategories, appliedAccountScope, activeTab, sortConfig, fetchData, refreshKey, refreshTrigger, secondarySearchMode, hideAccountScopeFilter]);
 
     const totalPages = Math.ceil(totalItems / itemsPerPage);
     const paginatedContent = data;
@@ -623,16 +734,16 @@ export function AdminContentTable({
 
     const getStatusConfig = (status: string) => {
         switch (status) {
-            case "All": return { title: `All ${contentType}s`, description: `All ${contentType}s submitted to the platform` };
-            case "For Review": return { title: `For Review ${contentType}s`, description: `${contentType}s flagged or awaiting moderator review` };
-            case "Pending": return { title: 'Needs Attention', description: `${contentType}s awaiting moderator approval before publishing` };
-            case "Approved": return { title: `Published ${contentType}s`, description: 'Previously approved and currently visible to the public' };
-            case "Rejected": return { title: `Rejected ${contentType}s`, description: 'Submissions that did not meet community guidelines' };
-            case "Cancelled": return { title: `Cancelled ${contentType}s`, description: 'Events that were cancelled' };
-            case "Archived": return { title: `Archived ${contentType}s`, description: `${contentType}s that are archived` };
-            case "Concluded": return { title: `Concluded ${contentType}s`, description: 'Events that have concluded successfully' };
-            case "Flagged": return { title: `Flagged ${contentType}s`, description: `${contentType}s that are flagged by the AI filter` };
-            default: return { title: `${status} ${contentType}s`, description: `Viewing ${status.toLowerCase()} items` };
+            case "All": return { title: `All ${contentLabelPlural}`, description: contentType === 'HallOfFame' ? 'All Hall of Fame entries curated by admins' : `All ${contentLabelPlural} submitted to the platform` };
+            case "For Review": return { title: `For Review ${contentLabelPlural}`, description: `${contentLabelPlural} flagged or awaiting moderator review` };
+            case "Pending": return { title: 'Needs Attention', description: `${contentLabelPlural} awaiting moderator approval before publishing` };
+            case "Approved": return { title: `Published ${contentLabelPlural}`, description: 'Previously approved and currently visible to the public' };
+            case "Rejected": return { title: `Rejected ${contentLabelPlural}`, description: 'Submissions that did not meet community guidelines' };
+            case "Cancelled": return { title: `Cancelled ${contentLabelPlural}`, description: 'Events that were cancelled' };
+            case "Archived": return { title: `Archived ${contentLabelPlural}`, description: `${contentLabelPlural} that are archived` };
+            case "Concluded": return { title: `Concluded ${contentLabelPlural}`, description: 'Events that have concluded successfully' };
+            case "Flagged": return { title: `Flagged ${contentLabelPlural}`, description: `${contentLabelPlural} that are flagged for review` };
+            default: return { title: `${status} ${contentLabelPlural}`, description: `Viewing ${status.toLowerCase()} items` };
         }
     };
 
@@ -698,10 +809,10 @@ export function AdminContentTable({
                                 )}
                                 {visibleColumns.category && (
                                     <th className="px-6 py-3 whitespace-nowrap cursor-pointer hover:bg-gray-100 transition-colors" onClick={() => handleSort('category')}>
-                                        <div className="flex items-center gap-1">Category {renderSortIcon('category')}</div>
+                                        <div className="flex items-center gap-1">{resolvedCategoryLabel} {renderSortIcon('category')}</div>
                                     </th>
                                 )}
-                                {visibleColumns.author && (
+                                {!hideAuthorColumn && visibleColumns.author && (
                                     <th className="w-48 max-w-[200px] px-6 py-3 cursor-pointer hover:bg-gray-100 transition-colors" onClick={() => handleSort('author')}>
                                         <div className="flex items-center gap-1">Author {renderSortIcon('author')}</div>
                                     </th>
@@ -709,7 +820,7 @@ export function AdminContentTable({
                                 {visibleColumns.date && (
                                     <th className="w-44 px-6 py-3 whitespace-nowrap cursor-pointer hover:bg-gray-100 transition-colors" onClick={() => handleSort('date')}>
                                         <div className="flex items-center gap-1">
-                                            {contentType === 'Event' ? 'Event Date' : 'Date Submitted'}{renderSortIcon('date')}
+                                            {dateColumnLabel}{renderSortIcon('date')}
                                         </div>
                                     </th>
                                 )}
@@ -727,6 +838,8 @@ export function AdminContentTable({
                                     key={item.id}
                                     item={item}
                                     visibleColumns={visibleColumns}
+                                    hideAuthorColumn={hideAuthorColumn}
+                                    categoryBadgeClassName={categoryBadgeClassName}
                                     openStatusModal={openStatusModal}
                                     setEditingItem={setEditingItem}
                                 />
@@ -740,9 +853,16 @@ export function AdminContentTable({
 
     return (
         <div className="space-y-6 animate-in fade-in duration-500">
-            <div className="flex flex-col gap-2">
-                <h1 className="text-3xl font-bold tracking-tight text-gray-900">{title}</h1>
-                <p className="text-gray-500">{description}</p>
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                <div className="flex flex-col gap-2">
+                    <h1 className="text-3xl font-bold tracking-tight text-gray-900">{title}</h1>
+                    <p className="text-gray-500">{description}</p>
+                </div>
+                {headerActions && (
+                    <div className="flex items-center gap-2 shrink-0">
+                        {headerActions}
+                    </div>
+                )}
             </div>
 
             <Tabs value={activeTab} onValueChange={onTabChange} className="w-full">
@@ -781,7 +901,8 @@ export function AdminContentTable({
                             </div>
                             <div className="relative flex items-center flex-1 min-w-0">
                                 <Input
-                                    placeholder="Search by Author..."
+                                    placeholder={secondarySearchMode === 'content' ? 'Search by Content (BM25)...' : 'Search by Author...'}
+                                    aria-label={secondarySearchMode === 'content' ? 'Search by Content (BM25)' : 'Search by Author'}
                                     className="h-10 w-full bg-white border border-gray-300"
                                     value={searchAuthor}
                                     onChange={(e) => setSearchAuthor(e.target.value)}
@@ -847,51 +968,55 @@ export function AdminContentTable({
                             </div>
                         </div>
 
-                        <div className="flex col-span-full items-center gap-2 overflow-x-auto hide-scrollbar pb-1">
-                            <span className="text-sm font-medium text-gray-700 w-28 shrink-0 flex items-center gap-1.5">
-                                Account Scope
-                            </span>
-                            {ACCOUNT_SCOPES
-                                .map((scope) => {
-                                    const isSelected = accountScope.includes(scope);
-                                    return (
-                                        <Button
-                                            key={scope}
-                                            variant={isSelected ? "default" : "outline"}
-                                            size="sm"
-                                            className={isSelected ? "border border-transparent bg-brand-secondary hover:bg-brand-secondary-hover text-white" : "border border-gray-300"}
-                                            onClick={() => {
-                                                let newScope = [...accountScope];
-                                                if (scope === 'All') {
-                                                    newScope = ['All'];
-                                                } else {
-                                                    newScope = newScope.filter(s => s !== 'All');
-                                                    if (newScope.includes(scope)) {
-                                                        newScope = newScope.filter(s => s !== scope);
-                                                        if (newScope.length === 0) newScope = ['All'];
-                                                    } else {
-                                                        newScope.push(scope);
-                                                    }
-                                                }
-                                                setAccountScope(newScope);
-                                                setAppliedAccountScope(newScope);
-                                                setCurrentPage(1);
-                                            }}
-                                        >
-                                            {scope === 'Official' && <HardHat className={`w-3.5 h-3.5 mr-1 ${isSelected ? 'text-white' : 'text-brand-primary'}`} />}
-                                            {scope === 'Suspended' && <Lock className={`w-3.5 h-3.5 mr-1 ${isSelected ? 'text-white' : 'text-yellow-600'}`} />}
-                                            {scope === 'Banned' && <Ban className={`w-3.5 h-3.5 mr-1 ${isSelected ? 'text-white' : 'text-red-600'}`} />}
-                                            {scope === 'Deactivated' && <UserX className={`w-3.5 h-3.5 mr-1 ${isSelected ? 'text-white' : 'text-gray-500'}`} />}
-                                            {scope}
-                                        </Button>
-                                    );
-                                })}
-                        </div>
-
-
-                        {categories && categories.length > 0 && (
+                        {!hideAccountScopeFilter && (
                             <div className="flex col-span-full items-center gap-2 overflow-x-auto hide-scrollbar pb-1">
-                                <span className="text-sm font-medium text-gray-700 w-28 shrink-0">Categories</span>
+                                <span className="text-sm font-medium text-gray-700 w-28 shrink-0 flex items-center gap-1.5">
+                                    Account Scope
+                                </span>
+                                {ACCOUNT_SCOPES
+                                    .map((scope) => {
+                                        const isSelected = accountScope.includes(scope);
+                                        return (
+                                            <Button
+                                                key={scope}
+                                                variant={isSelected ? "default" : "outline"}
+                                                size="sm"
+                                                className={isSelected ? "border border-transparent bg-brand-secondary hover:bg-brand-secondary-hover text-white" : "border border-gray-300"}
+                                                onClick={() => {
+                                                    let newScope = [...accountScope];
+                                                    if (scope === 'All') {
+                                                        newScope = ['All'];
+                                                    } else {
+                                                        newScope = newScope.filter(s => s !== 'All');
+                                                        if (newScope.includes(scope)) {
+                                                            newScope = newScope.filter(s => s !== scope);
+                                                            if (newScope.length === 0) newScope = ['All'];
+                                                        } else {
+                                                            newScope.push(scope);
+                                                        }
+                                                    }
+                                                    setAccountScope(newScope);
+                                                    setAppliedAccountScope(newScope);
+                                                    setCurrentPage(1);
+                                                }}
+                                            >
+                                                {scope === 'Official' && <HardHat className={`w-3.5 h-3.5 mr-1 ${isSelected ? 'text-white' : 'text-brand-primary'}`} />}
+                                                {scope === 'Suspended' && <Lock className={`w-3.5 h-3.5 mr-1 ${isSelected ? 'text-white' : 'text-yellow-600'}`} />}
+                                                {scope === 'Banned' && <Ban className={`w-3.5 h-3.5 mr-1 ${isSelected ? 'text-white' : 'text-red-600'}`} />}
+                                                {scope === 'Deactivated' && <UserX className={`w-3.5 h-3.5 mr-1 ${isSelected ? 'text-white' : 'text-gray-500'}`} />}
+                                                {scope}
+                                            </Button>
+                                        );
+                                    })}
+                            </div>
+                        )}
+
+
+                        {selectableCategories.length > 0 && (
+                            <div className="flex col-span-full items-center gap-2 overflow-x-auto hide-scrollbar pb-1">
+                                <span className="text-sm font-medium text-gray-700 w-28 shrink-0">
+                                    {categoryLabel ? categoryLabel : 'Categories'}
+                                </span>
                                 <Button
                                     variant={searchCategories.includes('All') ? "default" : "outline"}
                                     className={searchCategories.includes('All') ? "border border-transparent bg-brand-secondary hover:bg-brand-secondary-hover text-white" : "border border-gray-300"}
@@ -904,11 +1029,15 @@ export function AdminContentTable({
                                 >
                                     All
                                 </Button>
-                                {categories.map(cat => (
+                                {selectableCategories.map(cat => (
                                     <Button
                                         key={cat}
                                         variant={searchCategories.includes(cat) ? "default" : "outline"}
-                                        className={searchCategories.includes(cat) ? `border border-transparent ${getCategoryColor(cat)}` : "border border-gray-300"}
+                                        className={searchCategories.includes(cat)
+                                            ? (categoryBadgeClassName
+                                                ? `border ${categoryBadgeClassName(cat)}`
+                                                : `border border-transparent ${getCategoryColor(cat)}`)
+                                            : "border border-gray-300"}
                                         onClick={() => {
                                             let next: string[];
                                             if (searchCategories.includes(cat)) {
@@ -981,12 +1110,14 @@ export function AdminContentTable({
             </Tabs >
 
             {/* Status Change / Decision Modal */}
-            <Dialog open={!!statusModalItem} onOpenChange={(open) => !open && setStatusModalItem(null)}>
+            <Dialog open={!!statusModalItem} onOpenChange={(open) => { if (!open && !isSavingStatus) setStatusModalItem(null); }}>
                 <DialogContent>
                     <DialogHeader>
                         <DialogTitle>Update Status: {statusModalItem?.title}</DialogTitle>
                         <DialogDescription>
-                            Update {contentType.toLowerCase()} status and administrative note for the author.
+                            {contentType === 'HallOfFame'
+                                ? 'Update Hall of Fame entry status and internal administrative note.'
+                                : `Update ${contentType.toLowerCase()} status and administrative note for the author.`}
                         </DialogDescription>
                     </DialogHeader>
                     <div className="space-y-4 py-4">
@@ -1009,52 +1140,69 @@ export function AdminContentTable({
                         <div className="space-y-2">
                             <Label>Reason / Administrative Note (Optional)</Label>
                             <Textarea
-                                placeholder="Provide reasoning or note for the author..."
+                                placeholder={contentType === 'HallOfFame'
+                                    ? 'Provide internal review notes or context...'
+                                    : 'Provide reasoning or note for the author...'}
                                 value={statusModalNote}
                                 onChange={(e) => setStatusModalNote(e.target.value)}
                                 rows={3}
                             />
                             <p className="text-xs text-gray-500">
-                                This note will be visible to the author on the {contentType.toLowerCase()}&apos;s page.
+                                {contentType === 'HallOfFame'
+                                    ? 'This note is visible to administrators in preview mode.'
+                                    : `This note will be visible to the author on the ${contentType.toLowerCase()}'s page.`}
                             </p>
                         </div>
                     </div>
                     <DialogFooter>
-                        <Button variant="outline" onClick={() => setStatusModalItem(null)}>Cancel</Button>
-                        <Button className="bg-brand-primary hover:bg-brand-primary-hover text-white" onClick={handleSaveStatusModal}>
-                            Save Changes
+                        <Button variant="outline" onClick={() => setStatusModalItem(null)} disabled={isSavingStatus}>Cancel</Button>
+                        <Button className="bg-brand-primary hover:bg-brand-primary-hover text-white" onClick={handleSaveStatusModal} disabled={isSavingStatus}>
+                            {isSavingStatus ? 'Saving...' : 'Save Changes'}
                         </Button>
                     </DialogFooter>
                 </DialogContent>
             </Dialog>
 
             <Suspense fallback={null}>
-                {editingItem && contentType === 'Event' && (
-                    <CreateEventModal
-                        isAdmin={true}
-                        initialData={editingItem as unknown as EventModalInitialData}
-                        open={true}
-                        onOpenChange={(isOpen) => {
-                            if (!isOpen) {
-                                setEditingItem(null);
-                                setRefreshKey(k => k + 1);
-                            }
-                        }}
-                    />
-                )}
-                {editingItem && contentType === 'Bulletin' && (
-                    <CreateBulletinModal
-                        isAdmin={true}
-                        initialData={editingItem as unknown as BulletinModalInitialData}
-                        open={true}
-                        onOpenChange={(isOpen) => {
-                            if (!isOpen) {
-                                setEditingItem(null);
-                                setRefreshKey(k => k + 1);
-                            }
-                        }}
-                    />
-                )}
+                {renderEditModal
+                    ? renderEditModal(
+                        editingItem,
+                        () => setEditingItem(null),
+                        () => {
+                            setEditingItem(null);
+                            setRefreshKey(k => k + 1);
+                        }
+                    )
+                    : (
+                        <>
+                            {editingItem && contentType === 'Event' && (
+                                <CreateEventModal
+                                    isAdmin={true}
+                                    initialData={editingItem as unknown as EventModalInitialData}
+                                    open={true}
+                                    onOpenChange={(isOpen) => {
+                                        if (!isOpen) {
+                                            setEditingItem(null);
+                                            setRefreshKey(k => k + 1);
+                                        }
+                                    }}
+                                />
+                            )}
+                            {editingItem && contentType === 'Bulletin' && (
+                                <CreateBulletinModal
+                                    isAdmin={true}
+                                    initialData={editingItem as unknown as BulletinModalInitialData}
+                                    open={true}
+                                    onOpenChange={(isOpen) => {
+                                        if (!isOpen) {
+                                            setEditingItem(null);
+                                            setRefreshKey(k => k + 1);
+                                        }
+                                    }}
+                                />
+                            )}
+                        </>
+                    )}
             </Suspense>
         </div >
     );

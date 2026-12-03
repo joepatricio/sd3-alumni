@@ -2,17 +2,21 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
     ADMIN_FILTER_STORAGE_KEYS,
+    DEFAULT_ADMIN_ACCOMPLISHMENTS_FILTERS,
     DEFAULT_ADMIN_CONTENT_FILTERS,
     DEFAULT_ADMIN_DONATIONS_FILTERS,
     DEFAULT_ADMIN_USERS_FILTERS,
     clearAdminFilters,
     clearAllAdminFilters,
+    readAdminAccomplishmentsFilters,
     readAdminContentFilters,
     readAdminDonationsFilters,
     readAdminUsersFilters,
+    sanitizeAdminAccomplishmentsFilters,
     sanitizeAdminContentFilters,
     sanitizeAdminDonationsFilters,
     sanitizeAdminUsersFilters,
+    writeAdminAccomplishmentsFilters,
     writeAdminContentFilters,
     writeAdminDonationsFilters,
     writeAdminUsersFilters,
@@ -83,6 +87,8 @@ test('AdminUsers filter storage', async (t) => {
             batchRange: 'Custom Range',
             customMinBatch: '2018',
             customMaxBatch: '2024',
+            boardFilter: 'topnotchers',
+            examKeyword: 'Civil Engineer',
             sortConfig: { key: 'name', direction: 'asc' as const },
             itemsPerPage: 50,
             currentPage: 3,
@@ -108,6 +114,8 @@ test('AdminUsers filter storage', async (t) => {
                 searchTerm: 123,
                 degree: null,
                 batchRange: 'Custom',
+                boardFilter: 'invalid_board_mode',
+                examKeyword: 42,
                 sortConfig: { key: 'unknownCol', direction: 'asc' },
                 itemsPerPage: 999,
                 currentPage: 0,
@@ -255,6 +263,45 @@ test('AdminDonations filter storage', async (t) => {
         });
 
         assert.deepEqual(sanitized, DEFAULT_ADMIN_DONATIONS_FILTERS);
+    });
+});
+
+test('AdminAccomplishments filter storage', async (t) => {
+    await t.test('round-trips accomplishments filters and removes key on default reset', () => {
+        const storage = createMemoryStorage();
+        const custom = {
+            activeTab: 'Verified',
+            searchAlumnus: 'Maria',
+            searchText: 'Licensure',
+            categories: ['Board / Licensure Exam (Topnotchers)', 'Research Grant'],
+            consent: 'full_name',
+            datePreset: 'this_year',
+            startDate: '2026-01-01',
+            endDate: '2026-12-31',
+            sortConfig: { key: 'title', direction: 'asc' as const },
+            itemsPerPage: 50,
+            currentPage: 2,
+        };
+
+        writeAdminAccomplishmentsFilters(custom, storage);
+        assert.deepEqual(readAdminAccomplishmentsFilters(undefined, storage), custom);
+
+        writeAdminAccomplishmentsFilters(DEFAULT_ADMIN_ACCOMPLISHMENTS_FILTERS, storage);
+        assert.equal(storage.getItem(ADMIN_FILTER_STORAGE_KEYS.accomplishments), null);
+    });
+
+    await t.test('sanitizes invalid accomplishments filter values', () => {
+        const sanitized = sanitizeAdminAccomplishmentsFilters({
+            activeTab: '',
+            categories: [],
+            consent: 'public_all',
+            datePreset: 'forever',
+            sortConfig: { key: 'badKey', direction: 'asc' },
+            itemsPerPage: 15,
+            currentPage: 0,
+        });
+
+        assert.deepEqual(sanitized, DEFAULT_ADMIN_ACCOMPLISHMENTS_FILTERS);
     });
 });
 
