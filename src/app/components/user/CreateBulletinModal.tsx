@@ -350,6 +350,8 @@ export function CreateBulletinModal({ trigger, initialData, isAdmin = false, ope
                                                     onFileSelect={handleFileSelect}
                                                     onClear={handleClearImage}
                                                     placeholderText="Click or drag to upload bulletin banner"
+                                                    aspectRatio={16 / 9}
+                                                    cropShape="rect"
                                                 />
                                             </div>
                                         </FormControl>

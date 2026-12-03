@@ -496,6 +496,8 @@ export function HallOfFameModal({
                                             onFileSelect={handleFileSelect}
                                             onClear={handleClearImage}
                                             placeholderText="Click or drag to upload Hall of Fame banner"
+                                            aspectRatio={16 / 9}
+                                            cropShape="rect"
                                         />
                                     </FormControl>
                                     <FormDescription>

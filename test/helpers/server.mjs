@@ -144,6 +144,7 @@ async function waitForApiReady(apiUrl, child, getLogs, timeoutMs = 15000) {
  *
  * @param {object} [options]
  * @param {boolean} [options.copyDb=true]
+ * @param {Record<string, string>} [options.env]
  * @returns {Promise<{
  *   apiUrl: string,
  *   baseUrl: string,
@@ -155,7 +156,7 @@ async function waitForApiReady(apiUrl, child, getLogs, timeoutMs = 15000) {
  *   close: () => Promise<void>
  * }>}
  */
-export async function startTestEnv({ copyDb = true } = {}) {
+export async function startTestEnv({ copyDb = true, env: extraEnv = {} } = {}) {
     const apiPort = await getFreePort();
     const vitePort = await getFreePort();
     const jwtSecret = resolveJwtSecret();
@@ -214,6 +215,7 @@ export async function startTestEnv({ copyDb = true } = {}) {
                 PORT: String(apiPort),
                 DATABASE_URL: databaseUrl,
                 JWT_SECRET: jwtSecret,
+                ...extraEnv,
             },
         });
 

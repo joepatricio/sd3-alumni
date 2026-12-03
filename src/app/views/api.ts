@@ -43,6 +43,19 @@ api.interceptors.request.use(config => {
     }
 
     const headers = config.headers as unknown as Record<string, unknown>;
+    // Let the browser/XHR attach the exact multipart boundary for FormData payloads
+    // (critical on iOS Safari where manual or default Content-Type headers break multipart parsing).
+    if (typeof FormData !== 'undefined' && config.data instanceof FormData) {
+        if (headers?.set && typeof headers.set === 'function') {
+            headers.set('Content-Type', false);
+        } else if (headers?.delete && typeof headers.delete === 'function') {
+            headers.delete('Content-Type');
+        } else if (headers) {
+            delete headers['Content-Type'];
+            delete headers['content-type'];
+        }
+    }
+
     const rawAuth = headers?.Authorization || headers?.authorization;
     const existingAuth = typeof rawAuth === 'string' ? rawAuth : undefined;
     if (existingAuth === 'Bearer null' || existingAuth === 'Bearer undefined') {
@@ -60,6 +73,7 @@ api.interceptors.request.use(config => {
             (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('token') : null);
         const isAdminContext = typeof window !== 'undefined' && window.location.pathname.startsWith('/admin');
         const isHallOfFameRoute = Boolean(config.url && /^(api\/)?hallOfFame([/?]|$)/.test(config.url));
+        const isUploadRoute = Boolean(config.url && /^(api\/)?upload([/?]|$)/.test(config.url));
         const isAdminRoute = config.url?.startsWith('admin/') ||
             config.url?.startsWith('api/admin/') ||
             config.url?.startsWith('auth/admin/') ||
@@ -67,7 +81,8 @@ api.interceptors.request.use(config => {
             (isAdminContext && (
                 config.url?.startsWith('accomplishments/') ||
                 config.url?.startsWith('api/accomplishments/') ||
-                isHallOfFameRoute
+                isHallOfFameRoute ||
+                isUploadRoute
             ));
         const token = isAdminRoute ? adminToken : userToken;
 

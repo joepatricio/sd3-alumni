@@ -1522,6 +1522,8 @@ async function onSubmit(values: z.infer<typeof formSchema>) {
                                                         onFileSelect={handleFileSelect}
                                                         onClear={handleClearImage}
                                                         placeholderText="Click or drag to upload event banner"
+                                                        aspectRatio={16 / 9}
+                                                        cropShape="rect"
                                                     />
                                                 </div>
                                             </FormControl>

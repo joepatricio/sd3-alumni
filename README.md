@@ -52,6 +52,10 @@ JWT_SECRET="local_development_secret_key"
 # Set to 0 or -1 to disable Cloudflare requirement during local dev
 CLASSIFIER_INTERVAL_MINUTES=0
 
+# Rate Limiting (enabled by default: 5 auth / 15 min, 10 content & upload / hr)
+# Set to true only during load testing
+RATE_LIMIT_DISABLED=false
+
 # Cloudflare AI (Required only if CLASSIFIER_INTERVAL_MINUTES > 0)
 CLOUDFLARE_API_TOKEN=""
 CLOUDFLARE_ACCOUNT_ID=""

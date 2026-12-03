@@ -268,8 +268,8 @@ const RATE_LIMIT_AUTH_WINDOW_MS = 15 * 60 * 1000;
 const RATE_LIMIT_CONTENT_WINDOW_MS = 60 * 60 * 1000;
 const RATE_LIMIT_AUTH_MAX = 5;
 const RATE_LIMIT_CONTENT_MAX = 10;
-// Set to false to re-enable rate limiting outside load testing
-const RATE_LIMIT_DISABLED = true;
+// Set RATE_LIMIT_DISABLED=true in the environment only during load testing
+const RATE_LIMIT_DISABLED = process.env.RATE_LIMIT_DISABLED === 'true';
 
 // Maximum number of registered users on the platform. 
 // Set to Infinity to disable this limit.
@@ -411,23 +411,149 @@ app.use('/uploads', (req, res, next) => {
 });
 app.use('/uploads', express.static(uploadsBaseDir));
 
-const storage = multer.diskStorage({
-    destination: function (req, file, cb) {
-        cb(null, 'uploads/')
-    },
-    filename: function (req, file, cb) {
-        const uniqueSuffix = uuidv4();
-        const ext = path.extname(file.originalname);
-        cb(null, 'upload-' + uniqueSuffix + ext)
+const IMAGE_UPLOAD_MAX_BYTES = 15 * 1024 * 1024; // 15 MB ceiling for raw mobile/desktop photos
+const IMAGE_UPLOAD_MAX_DIMENSION = 2048;
+const IMAGE_UPLOAD_ALLOWED_FORMATS = new Set(['jpeg', 'png', 'webp', 'gif', 'avif', 'heif', 'tiff']);
+const HEIF_FTYP_BRANDS = new Set(['heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'mif1', 'msf1']);
+
+const isHeifContainerBuffer = (buf) => {
+    if (!Buffer.isBuffer(buf) || buf.length < 12) return false;
+    if (buf.subarray(4, 8).toString('ascii') !== 'ftyp') return false;
+    const brand = buf.subarray(8, 12).toString('ascii').toLowerCase();
+    return HEIF_FTYP_BRANDS.has(brand);
+};
+
+const upload = multer({
+    storage: multer.memoryStorage(),
+    limits: {
+        fileSize: IMAGE_UPLOAD_MAX_BYTES,
+        files: 1
     }
 });
-const upload = multer({ storage: storage });
 
-app.post('/api/upload', upload.single('image'), (req, res) => {
-    if (!req.file) {
+const handleImageUploadMiddleware = (req, res, next) => {
+    upload.single('image')(req, res, (err) => {
+        if (err) {
+            if (err instanceof multer.MulterError) {
+                if (err.code === 'LIMIT_FILE_SIZE') {
+                    return res.status(400).json({ error: 'Image exceeds the maximum allowed size of 15 MB.' });
+                }
+                if (err.code === 'LIMIT_UNEXPECTED_FILE' || err.code === 'LIMIT_FILE_COUNT') {
+                    return res.status(400).json({ error: 'Please upload a single image in the "image" field.' });
+                }
+                return res.status(400).json({ error: err.message });
+            }
+            return res.status(400).json({ error: err.message || 'Invalid image upload.' });
+        }
+        next();
+    });
+};
+
+const authLimiter = rateLimit({
+    windowMs: RATE_LIMIT_AUTH_WINDOW_MS,
+    max: RATE_LIMIT_DISABLED ? 999999999 : RATE_LIMIT_AUTH_MAX, // Allows unlimited authentication attempts when disabled
+    skip: () => RATE_LIMIT_DISABLED, // Completely bypasses limiter during test
+    standardHeaders: true,
+    legacyHeaders: false,
+    skipSuccessfulRequests: !RATE_LIMIT_DISABLED,
+    message: { error: 'Too many authentication attempts from this IP, please try again after 15 minutes' }
+});
+
+const contentLimiter = rateLimit({
+    windowMs: RATE_LIMIT_CONTENT_WINDOW_MS,
+    max: RATE_LIMIT_DISABLED ? 999999999 : RATE_LIMIT_CONTENT_MAX, // Allows unlimited content creation when disabled
+    skip: () => RATE_LIMIT_DISABLED, // Completely bypasses limiter during test
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req) => {
+        // Limit by user ID if authenticated (either from decoded token in headers or req user object)
+        const authHeader = req.headers['authorization'];
+        let token = authHeader && authHeader.split(' ')[1];
+        if (!token || token === 'null' || token === 'undefined') {
+            token = req.cookies?.token || req.cookies?.adminToken;
+        }
+        if (token) {
+            try {
+                const decoded = jwt.verify(token, process.env.JWT_SECRET);
+                if (decoded && (decoded.id || decoded.userId)) {
+                    return decoded.id || decoded.userId;
+                }
+            } catch {
+                // Ignore token errors here, fallback to IP
+            }
+        }
+        return ipKeyGenerator(req.ip ?? '');
+    },
+    message: { error: 'Too many content creation attempts, please try again later' }
+});
+
+app.post('/api/upload', contentLimiter, handleImageUploadMiddleware, async (req, res) => {
+    if (!req.file || !req.file.buffer || req.file.buffer.length === 0) {
         return res.status(400).json({ error: 'No file uploaded' });
     }
-    res.json({ url: `/uploads/${req.file.filename}` });
+
+    try {
+        const metadata = await sharp(req.file.buffer, {
+            animated: true,
+            limitInputPixels: 100_000_000
+        }).metadata();
+
+        if (!metadata?.format || !IMAGE_UPLOAD_ALLOWED_FORMATS.has(metadata.format)) {
+            return res.status(400).json({
+                error: 'Unsupported image format. Please upload a JPG, PNG, WebP, or GIF image.'
+            });
+        }
+
+        let ext = '.jpg';
+        let outputBuffer;
+
+        if (metadata.format === 'gif' && (metadata.pages || 1) > 1) {
+            ext = '.gif';
+            outputBuffer = await sharp(req.file.buffer, {
+                animated: true,
+                limitInputPixels: 100_000_000
+            }).gif().toBuffer();
+        } else {
+            const pipeline = sharp(req.file.buffer, { limitInputPixels: 100_000_000 })
+                .rotate()
+                .resize({
+                    width: IMAGE_UPLOAD_MAX_DIMENSION,
+                    height: IMAGE_UPLOAD_MAX_DIMENSION,
+                    fit: 'inside',
+                    withoutEnlargement: true
+                });
+
+            if (metadata.format === 'png') {
+                ext = '.png';
+                outputBuffer = await pipeline.png({ compressionLevel: 8 }).toBuffer();
+            } else if (metadata.format === 'webp') {
+                ext = '.webp';
+                outputBuffer = await pipeline.webp({ quality: 88 }).toBuffer();
+            } else if (metadata.format === 'gif') {
+                ext = '.gif';
+                outputBuffer = await pipeline.gif().toBuffer();
+            } else {
+                ext = '.jpg';
+                outputBuffer = await pipeline.jpeg({ quality: 88, mozjpeg: true }).toBuffer();
+            }
+        }
+
+        fs.mkdirSync(uploadsBaseDir, { recursive: true });
+        const filename = `upload-${uuidv4()}${ext}`;
+        await fs.promises.writeFile(path.join(uploadsBaseDir, filename), outputBuffer);
+
+        return res.json({ url: `/uploads/${filename}` });
+    } catch (error) {
+        if (isHeifContainerBuffer(req.file.buffer)) {
+            return res.status(400).json({
+                error: 'HEIC/HEIF image could not be decoded on the server. Please crop in Safari or upload a JPG, PNG, or WebP image.'
+            });
+        }
+        console.error('Error processing uploaded image:', error?.message || error);
+        return res.status(400).json({
+            error: 'Invalid or corrupted image file. Please upload a valid JPG, PNG, WebP, or GIF image.'
+        });
+    }
 });
 
 // Authentication Middleware
@@ -500,44 +626,6 @@ const getAdminId = (req) => {
 // =======================
 // AUTH ROUTES & CUSTOM OVERRIDES
 // =======================
-
-const authLimiter = rateLimit({
-    windowMs: RATE_LIMIT_AUTH_WINDOW_MS,
-    max: RATE_LIMIT_DISABLED ? 999999999 : RATE_LIMIT_AUTH_MAX, // Allows unlimited authentication attempts when disabled
-    skip: () => RATE_LIMIT_DISABLED, // Completely bypasses limiter during test
-    standardHeaders: true,
-    legacyHeaders: false,
-    skipSuccessfulRequests: !RATE_LIMIT_DISABLED,
-    message: { error: 'Too many authentication attempts from this IP, please try again after 15 minutes' }
-});
-
-const contentLimiter = rateLimit({
-    windowMs: RATE_LIMIT_CONTENT_WINDOW_MS,
-    max: RATE_LIMIT_DISABLED ? 999999999 : RATE_LIMIT_CONTENT_MAX, // Allows unlimited content creation when disabled
-    skip: () => RATE_LIMIT_DISABLED, // Completely bypasses limiter during test
-    standardHeaders: true,
-    legacyHeaders: false,
-    keyGenerator: (req) => {
-        // Limit by user ID if authenticated (either from decoded token in headers or req user object)
-        const authHeader = req.headers['authorization'];
-        let token = authHeader && authHeader.split(' ')[1];
-        if (!token || token === 'null' || token === 'undefined') {
-            token = req.cookies?.token || req.cookies?.adminToken;
-        }
-        if (token) {
-            try {
-                const decoded = jwt.verify(token, process.env.JWT_SECRET);
-                if (decoded && (decoded.id || decoded.userId)) {
-                    return decoded.id || decoded.userId;
-                }
-            } catch {
-                // Ignore token errors here, fallback to IP
-            }
-        }
-        return ipKeyGenerator(req.ip ?? '');
-    },
-    message: { error: 'Too many content creation attempts, please try again later' }
-});
 
 app.post('/api/auth/check-email', authLimiter, async (req, res) => {
     try {
