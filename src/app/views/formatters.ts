@@ -53,12 +53,13 @@ export function getStatusColor(statusName: string): string {
         case 'pending':
         case 'review':
             return 'bg-yellow-100 text-yellow-700';
+        case 'dubious':
+            return 'bg-orange-100 text-orange-700';
         case 'failed':
         case 'blocked':
         case 'rejected':
         case 'banned':
         case 'suspended':
-        case 'dubious':
             return 'bg-red-100 text-red-700';
         case 'archived':
             return 'bg-slate-100 text-slate-700';

@@ -24,7 +24,7 @@ export interface AdminUsersFilterState {
     searchTerm: string;
     searchBatch: string;
     searchReason: string;
-    degree: string;
+    degrees: string[];
     batchRange: string;
     customMinBatch: string;
     customMaxBatch: string;
@@ -40,7 +40,7 @@ export interface AdminAccomplishmentsFilterState {
     searchAlumnus: string;
     searchText: string;
     categories: string[];
-    consent: string;
+    consent: string[];
     datePreset: string;
     startDate: string;
     endDate: string;
@@ -136,7 +136,7 @@ export const DEFAULT_ADMIN_USERS_FILTERS: AdminUsersFilterState = {
     searchTerm: '',
     searchBatch: '',
     searchReason: '',
-    degree: 'All',
+    degrees: ['All'],
     batchRange: 'All Batches',
     customMinBatch: '',
     customMaxBatch: '',
@@ -152,7 +152,7 @@ export const DEFAULT_ADMIN_ACCOMPLISHMENTS_FILTERS: AdminAccomplishmentsFilterSt
     searchAlumnus: '',
     searchText: '',
     categories: ['All'],
-    consent: 'All',
+    consent: ['All'],
     datePreset: 'all',
     startDate: '',
     endDate: '',
@@ -305,7 +305,10 @@ function writeSessionFilters<T>(
 
 export function sanitizeAdminUsersFilters(raw: unknown): AdminUsersFilterState {
     if (!isPlainObject(raw)) {
-        return { ...DEFAULT_ADMIN_USERS_FILTERS };
+        return {
+            ...DEFAULT_ADMIN_USERS_FILTERS,
+            degrees: [...DEFAULT_ADMIN_USERS_FILTERS.degrees],
+        };
     }
     const rawBatchRange = raw.batchRange === 'Custom' ? 'Custom Range' : raw.batchRange;
     const batchRange =
@@ -318,12 +321,21 @@ export function sanitizeAdminUsersFilters(raw: unknown): AdminUsersFilterState {
         ? rawBoardFilter
         : DEFAULT_ADMIN_USERS_FILTERS.boardFilter;
 
+    let degrees: string[];
+    if (Array.isArray(raw.degrees)) {
+        degrees = readStringArray(raw.degrees, ['All']);
+    } else if (typeof raw.degree === 'string' && raw.degree.trim()) {
+        degrees = raw.degree.trim() === 'All' ? ['All'] : [raw.degree.trim()];
+    } else {
+        degrees = ['All'];
+    }
+
     return {
         activeTab: readString(raw.activeTab, DEFAULT_ADMIN_USERS_FILTERS.activeTab) || 'All',
         searchTerm: readString(raw.searchTerm, DEFAULT_ADMIN_USERS_FILTERS.searchTerm),
         searchBatch: readString(raw.searchBatch, DEFAULT_ADMIN_USERS_FILTERS.searchBatch),
         searchReason: readString(raw.searchReason, DEFAULT_ADMIN_USERS_FILTERS.searchReason),
-        degree: readString(raw.degree, DEFAULT_ADMIN_USERS_FILTERS.degree) || 'All',
+        degrees,
         batchRange,
         customMinBatch: readString(raw.customMinBatch, DEFAULT_ADMIN_USERS_FILTERS.customMinBatch),
         customMaxBatch: readString(raw.customMaxBatch, DEFAULT_ADMIN_USERS_FILTERS.customMaxBatch),
@@ -342,6 +354,7 @@ export function sanitizeAdminAccomplishmentsFilters(
     const defaults: AdminAccomplishmentsFilterState = {
         ...DEFAULT_ADMIN_ACCOMPLISHMENTS_FILTERS,
         categories: [...DEFAULT_ADMIN_ACCOMPLISHMENTS_FILTERS.categories],
+        consent: [...DEFAULT_ADMIN_ACCOMPLISHMENTS_FILTERS.consent],
         sortConfig: DEFAULT_ADMIN_ACCOMPLISHMENTS_FILTERS.sortConfig
             ? { ...DEFAULT_ADMIN_ACCOMPLISHMENTS_FILTERS.sortConfig }
             : null,
@@ -360,8 +373,14 @@ export function sanitizeAdminAccomplishmentsFilters(
         : undefined;
     const categories = readStringArray(raw.categories, ['All'], allowedCategoriesSet);
 
-    const rawConsent = readString(raw.consent, defaults.consent);
-    const consent = VALID_PUBLICATION_CONSENTS.has(rawConsent) ? rawConsent : defaults.consent;
+    let consent: string[];
+    if (Array.isArray(raw.consent)) {
+        consent = readStringArray(raw.consent, ['All'], VALID_PUBLICATION_CONSENTS);
+    } else if (typeof raw.consent === 'string' && VALID_PUBLICATION_CONSENTS.has(raw.consent)) {
+        consent = [raw.consent];
+    } else {
+        consent = ['All'];
+    }
 
     const rawDatePreset = readString(raw.datePreset, defaults.datePreset);
     const datePreset = VALID_DATE_PRESETS.has(rawDatePreset) ? rawDatePreset : defaults.datePreset;

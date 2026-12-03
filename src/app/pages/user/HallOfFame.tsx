@@ -184,8 +184,8 @@ export function HallOfFame() {
                 <div className="max-w-6xl mx-auto px-4 md:px-8 py-8">
                     <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
                         <div className="min-w-0">
-                            <h1 className="text-3xl font-bold mb-1.5">Hall of Fame</h1>
-                            <p className="text-sm text-gray-600 max-w-2xl">
+                            <h1 className="text-3xl font-bold mb-2">Hall of Fame</h1>
+                            <p className="text-gray-600">
                                 Celebrating the distinguished achievements and milestones of USJ-R School of
                                 Engineering &amp; Architecture alumni.
                             </p>
@@ -193,6 +193,7 @@ export function HallOfFame() {
                         {canSubmitAccomplishment && (
                             <Link
                                 to="/accomplishments"
+                                state={{ from: '/hall-of-fame' }}
                                 className="flex items-center justify-center gap-2 bg-brand-primary text-white px-5 py-2.5 rounded-lg hover:bg-brand-primary-hover transition-colors font-semibold text-sm shrink-0"
                             >
                                 <Award className="w-4 h-4" />

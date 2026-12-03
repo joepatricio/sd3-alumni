@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Controller, useFieldArray, useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import * as z from 'zod';
@@ -9,9 +9,6 @@ import {
     ArrowLeft,
     Award,
     CheckCircle2,
-    Clock,
-    Download,
-    Eye,
     FileText,
     GraduationCap,
     Loader2,
@@ -19,6 +16,7 @@ import {
     MessageSquare,
     Phone,
     Plus,
+    RotateCcw,
     ShieldAlert,
     Trash2,
     User as UserIcon,
@@ -26,8 +24,6 @@ import {
 import {
     api,
     EDUCATION_STATUS_OPTIONS,
-    getEducationStatusLabel,
-    getPublicationConsentLabel,
     PUBLICATION_CONSENT_OPTIONS,
     unwrapListResponse,
     type AccomplishmentCategoryData,
@@ -36,30 +32,13 @@ import {
     type ProfileStatusData,
     type UserStatusData,
 } from '@/app/views/api';
-import { formatDate, getStatusColor } from '@/app/views/formatters';
+import { getStatusColor } from '@/app/views/formatters';
 import { AccomplishmentFileUpload } from '@components/user/AccomplishmentFileUpload';
 import { Alert, AlertDescription, AlertTitle } from '@components/ui/alert';
-import {
-    AlertDialog,
-    AlertDialogAction,
-    AlertDialogCancel,
-    AlertDialogContent,
-    AlertDialogDescription,
-    AlertDialogFooter,
-    AlertDialogHeader,
-    AlertDialogTitle,
-} from '@components/ui/alert-dialog';
 import { Badge } from '@components/ui/badge';
 import { Button } from '@components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@components/ui/card';
 import { Checkbox } from '@components/ui/checkbox';
-import {
-    Dialog,
-    DialogContent,
-    DialogDescription,
-    DialogHeader,
-    DialogTitle,
-} from '@components/ui/dialog';
 import { Input } from '@components/ui/input';
 import { Label } from '@components/ui/label';
 import { RadioGroup, RadioGroupItem } from '@components/ui/radio-group';
@@ -83,7 +62,17 @@ interface AuthMeResponse {
 }
 
 const RESTRICTED_USER_STATUSES = new Set(['Suspended', 'Banned', 'Pending', 'Deactivated']);
+const EDITABLE_ACCOMPLISHMENT_STATUSES = new Set(['Review', 'Dubious']);
 const MAX_ENTRIES = 5;
+
+function normalizeEducationStatusCode(value?: string | null): string {
+    const raw = (value || '').trim();
+    if (!raw) return '';
+    const matched = EDUCATION_STATUS_OPTIONS.find(
+        (opt) => opt.code === raw || raw.startsWith(`${opt.code}.`) || opt.label.toLowerCase() === raw.toLowerCase()
+    );
+    return matched ? matched.code : raw;
+}
 
 const createEmptyEntry = () => ({
     accomplishmentCategoryId: '',
@@ -180,26 +169,23 @@ const buildFormSchema = (boardCategoryIdRef: React.RefObject<string | null>) =>
 
 type AccomplishmentFormValues = z.infer<ReturnType<typeof buildFormSchema>>;
 
-interface AttachmentPreviewState {
-    accomplishment: AccomplishmentData;
-    objectUrl: string;
-    mimeType: string;
-    fileName: string;
-}
-
 export function Accomplishments() {
+    const location = useLocation();
+    const navigate = useNavigate();
+    const { id: routeEditId } = useParams<{ id?: string }>();
+    const [searchParams] = useSearchParams();
+    const editId = routeEditId || searchParams.get('edit') || null;
+    const isEditMode = Boolean(editId);
+    const cameFromHallOfFame = (location.state as { from?: string } | null)?.from === '/hall-of-fame';
+
     const [loading, setLoading] = useState(true);
     const [submitting, setSubmitting] = useState(false);
     const [authUser, setAuthUser] = useState<AuthMeResponse | null>(null);
     const [restrictedReason, setRestrictedReason] = useState<string | null>(null);
     const [categories, setCategories] = useState<AccomplishmentCategoryData[]>([]);
-    const [submissions, setSubmissions] = useState<AccomplishmentData[]>([]);
-
-    const [withdrawTarget, setWithdrawTarget] = useState<AccomplishmentData | null>(null);
-    const [withdrawingId, setWithdrawingId] = useState<string | null>(null);
-
-    const [loadingAttachmentId, setLoadingAttachmentId] = useState<string | null>(null);
-    const [attachmentPreview, setAttachmentPreview] = useState<AttachmentPreviewState | null>(null);
+    const [editingRecord, setEditingRecord] = useState<AccomplishmentData | null>(null);
+    const [editLoadError, setEditLoadError] = useState<string | null>(null);
+    const [removeExistingAttachment, setRemoveExistingAttachment] = useState(false);
 
     const boardCategoryId = useMemo(
         () => categories.find((c) => c.categoryName === 'Board / Licensure Exam')?.id ?? null,
@@ -238,31 +224,30 @@ export function Accomplishments() {
     const watchedEducationStatus = watch('educationStatus');
     const watchedEntries = watch('entries');
 
-    const loadSubmissions = useCallback(async () => {
-        try {
-            const res = await api.get('/accomplishments/me');
-            const list = unwrapListResponse<AccomplishmentData>(res.data).items;
-            setSubmissions(list);
-        } catch (err) {
-            console.error('Failed to load user accomplishments:', err);
-        }
-    }, []);
-
     useEffect(() => {
         let isMounted = true;
         const init = async () => {
             setLoading(true);
+            setEditLoadError(null);
+            setEditingRecord(null);
+            setRemoveExistingAttachment(false);
             try {
-                const [meRes, catRes, myRes] = await Promise.allSettled([
+                const requests: Promise<unknown>[] = [
                     api.get<AuthMeResponse>('/auth/me'),
                     api.get('/accomplishmentCategories'),
-                    api.get('/accomplishments/me'),
-                ]);
+                ];
+                if (editId) {
+                    requests.push(api.get<AccomplishmentData>(`/accomplishments/${editId}`));
+                }
+
+                const [meRes, catRes, editRes] = await Promise.allSettled(requests);
 
                 if (!isMounted) return;
 
+                let loadedUser: AuthMeResponse | null = null;
                 if (meRes.status === 'fulfilled') {
-                    const user = meRes.value.data;
+                    const user = (meRes.value as { data: AuthMeResponse }).data;
+                    loadedUser = user;
                     setAuthUser(user);
                     const statusName = user.userStatus?.statusName;
                     if (statusName && RESTRICTED_USER_STATUSES.has(statusName)) {
@@ -270,7 +255,7 @@ export function Accomplishments() {
                     } else {
                         setRestrictedReason(null);
                     }
-                    if (user.profile?.phone) {
+                    if (!editId && user.profile?.phone) {
                         setValue('contactPhone', user.profile.phone);
                     }
                 } else {
@@ -281,15 +266,48 @@ export function Accomplishments() {
                 }
 
                 if (catRes.status === 'fulfilled') {
-                    const { items } = unwrapListResponse<AccomplishmentCategoryData>(catRes.value.data);
+                    const { items } = unwrapListResponse<AccomplishmentCategoryData>(
+                        (catRes.value as { data: unknown }).data
+                    );
                     setCategories(items);
                 } else {
                     toast.error('Failed to load accomplishment categories.');
                 }
 
-                if (myRes.status === 'fulfilled') {
-                    const { items } = unwrapListResponse<AccomplishmentData>(myRes.value.data);
-                    setSubmissions(items);
+                if (editId && editRes) {
+                    if (editRes.status === 'fulfilled') {
+                        const record = (editRes.value as { data: AccomplishmentData }).data;
+                        const recStatus = record.status?.statusName || '';
+                        if (!EDITABLE_ACCOMPLISHMENT_STATUSES.has(recStatus)) {
+                            setEditLoadError(
+                                `This accomplishment is currently in "${recStatus || 'Unknown'}" status and can no longer be edited. Only Review or Dubious submissions can be edited.`
+                            );
+                        } else {
+                            setEditingRecord(record);
+                            reset({
+                                contactPhone: record.contactPhone || loadedUser?.profile?.phone || '',
+                                updateProfilePhone: false,
+                                educationStatus: normalizeEducationStatusCode(record.educationStatus),
+                                educationStatusOther: record.educationStatusOther || '',
+                                publicationConsent: record.publicationConsent || '',
+                                entries: [
+                                    {
+                                        accomplishmentCategoryId: record.accomplishmentCategoryId || '',
+                                        title: record.title || '',
+                                        details: record.details || '',
+                                        examName: record.examName || '',
+                                        examYear: record.examYear != null ? String(record.examYear) : '',
+                                        boardRank: record.boardRank != null ? String(record.boardRank) : '',
+                                        boardRating: record.boardRating != null ? String(record.boardRating) : '',
+                                        file: null,
+                                    },
+                                ],
+                            });
+                        }
+                    } else {
+                        const apiError = (editRes.reason as { response?: { data?: { error?: string } } })?.response?.data?.error;
+                        setEditLoadError(apiError || 'Failed to load this accomplishment for editing.');
+                    }
                 }
             } finally {
                 if (isMounted) {
@@ -302,79 +320,55 @@ export function Accomplishments() {
         return () => {
             isMounted = false;
         };
-    }, [setValue]);
-
-    useEffect(() => {
-        return () => {
-            if (attachmentPreview?.objectUrl) {
-                URL.revokeObjectURL(attachmentPreview.objectUrl);
-            }
-        };
-    }, [attachmentPreview]);
-
-    const closeAttachmentPreview = () => {
-        if (attachmentPreview?.objectUrl) {
-            URL.revokeObjectURL(attachmentPreview.objectUrl);
-        }
-        setAttachmentPreview(null);
-    };
-
-    const handleViewAttachment = async (item: AccomplishmentData) => {
-        setLoadingAttachmentId(item.id);
-        try {
-            const res = await api.get(`/accomplishments/${item.id}/attachment`, {
-                responseType: 'blob',
-            });
-            const blob: Blob = res.data;
-            const mimeType = item.attachmentMimeType || blob.type || 'application/octet-stream';
-            const objectUrl = URL.createObjectURL(blob);
-            if (attachmentPreview?.objectUrl) {
-                URL.revokeObjectURL(attachmentPreview.objectUrl);
-            }
-            setAttachmentPreview({
-                accomplishment: item,
-                objectUrl,
-                mimeType,
-                fileName: item.attachmentOriginalName || 'attachment',
-            });
-        } catch (err) {
-            console.error('Error loading attachment preview:', err);
-            toast.error('Failed to load attachment preview.');
-        } finally {
-            setLoadingAttachmentId(null);
-        }
-    };
-
-    const handleDownloadAttachment = async (item: AccomplishmentData) => {
-        setLoadingAttachmentId(item.id);
-        try {
-            const res = await api.get(`/accomplishments/${item.id}/attachment`, {
-                responseType: 'blob',
-            });
-            const objectUrl = URL.createObjectURL(res.data);
-            const anchor = document.createElement('a');
-            anchor.href = objectUrl;
-            anchor.download = item.attachmentOriginalName || `accomplishment-${item.id}`;
-            document.body.appendChild(anchor);
-            anchor.click();
-            document.body.removeChild(anchor);
-            setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
-        } catch (err) {
-            console.error('Error downloading attachment:', err);
-            toast.error('Failed to download attachment.');
-        } finally {
-            setLoadingAttachmentId(null);
-        }
-    };
+    }, [editId, reset, setValue]);
 
     const onSubmit = async (values: AccomplishmentFormValues) => {
         if (restrictedReason) {
-            toast.error('Your account status is currently restricted from submitting accomplishments.');
+            toast.error(
+                isEditMode
+                    ? 'Your account status is currently restricted from editing accomplishments.'
+                    : 'Your account status is currently restricted from submitting accomplishments.'
+            );
             return;
         }
 
         setSubmitting(true);
         try {
+            if (isEditMode && editId) {
+                const entry = values.entries[0];
+                const isBoard = Boolean(boardCategoryId && entry.accomplishmentCategoryId === boardCategoryId);
+                const formData = new FormData();
+                formData.append('title', entry.title.trim());
+                formData.append('accomplishmentCategoryId', entry.accomplishmentCategoryId);
+                formData.append('details', entry.details?.trim() || '');
+                formData.append('publicationConsent', values.publicationConsent);
+                formData.append('contactPhone', values.contactPhone.trim());
+                formData.append('updateProfilePhone', String(Boolean(values.updateProfilePhone)));
+                formData.append('educationStatus', values.educationStatus);
+                formData.append(
+                    'educationStatusOther',
+                    values.educationStatus === '5' ? (values.educationStatusOther?.trim() || '') : ''
+                );
+                formData.append('examName', isBoard ? (entry.examName?.trim() || '') : '');
+                formData.append('examYear', isBoard ? (entry.examYear?.trim() || '') : '');
+                formData.append('boardRank', isBoard ? (entry.boardRank?.trim() || '') : '');
+                formData.append('boardRating', isBoard ? (entry.boardRating?.trim() || '') : '');
+
+                if (entry.file instanceof File) {
+                    formData.append('attachment', entry.file);
+                } else if (removeExistingAttachment) {
+                    formData.append('removeAttachment', 'true');
+                }
+
+                await api.patch(`/accomplishments/${editId}`, formData, {
+                    headers: { 'Content-Type': 'multipart/form-data' },
+                });
+
+                toast.success('Accomplishment updated successfully!');
+                navigate('/profile', { state: { activeTab: 'accomplishments' } });
+                return;
+            }
+
             const formData = new FormData();
             formData.append('contactPhone', values.contactPhone.trim());
             formData.append('updateProfilePhone', String(Boolean(values.updateProfilePhone)));
@@ -439,30 +433,16 @@ export function Accomplishments() {
                 publicationConsent: '',
                 entries: [createEmptyEntry()],
             });
-
-            await loadSubmissions();
         } catch (err) {
             const apiError = (err as { response?: { data?: { error?: string } } })?.response?.data?.error;
-            toast.error(apiError || 'Failed to submit accomplishments. Please check your inputs and try again.');
+            toast.error(
+                apiError ||
+                    (isEditMode
+                        ? 'Failed to update accomplishment. Please check your inputs and try again.'
+                        : 'Failed to submit accomplishments. Please check your inputs and try again.')
+            );
         } finally {
             setSubmitting(false);
-        }
-    };
-
-    const handleConfirmWithdraw = async () => {
-        if (!withdrawTarget) return;
-        const target = withdrawTarget;
-        setWithdrawingId(target.id);
-        try {
-            await api.delete(`/accomplishments/${target.id}`);
-            toast.success(`Withdrew "${target.title}".`);
-            setWithdrawTarget(null);
-            await loadSubmissions();
-        } catch (err) {
-            const apiError = (err as { response?: { data?: { error?: string } } })?.response?.data?.error;
-            toast.error(apiError || 'Failed to withdraw accomplishment.');
-        } finally {
-            setWithdrawingId(null);
         }
     };
 
@@ -479,6 +459,32 @@ export function Accomplishments() {
         );
     }
 
+    if (isEditMode && editLoadError) {
+        return (
+            <div className="min-h-screen bg-gray-50 py-10 px-4 md:px-8">
+                <div className="max-w-3xl mx-auto space-y-6">
+                    <Link
+                        to="/profile"
+                        state={{ activeTab: 'accomplishments' }}
+                        className="inline-flex items-center gap-1.5 text-sm font-medium text-brand-primary hover:text-brand-primary-hover"
+                    >
+                        <ArrowLeft className="w-4 h-4" />
+                        Back to My Accomplishments
+                    </Link>
+                    <Alert variant="destructive" className="bg-red-50 border-red-200 text-red-900">
+                        <ShieldAlert className="h-5 w-5 text-red-600" />
+                        <AlertTitle className="font-bold text-red-900">Unable to Edit Accomplishment</AlertTitle>
+                        <AlertDescription className="text-red-800">{editLoadError}</AlertDescription>
+                    </Alert>
+                </div>
+            </div>
+        );
+    }
+
+    const backTo = cameFromHallOfFame && !isEditMode ? '/hall-of-fame' : '/profile';
+    const backState = backTo === '/profile' ? { activeTab: 'accomplishments' } : undefined;
+    const editStatusName = editingRecord?.status?.statusName || 'Review';
+
     return (
         <div className="min-h-screen bg-gray-50 py-10 px-4 md:px-8">
             <div className="max-w-5xl mx-auto space-y-8">
@@ -486,37 +492,65 @@ export function Accomplishments() {
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
                     <div>
                         <Link
-                            to="/profile"
+                            to={backTo}
+                            state={backState}
                             className="inline-flex items-center gap-1.5 text-sm font-medium text-brand-primary hover:text-brand-primary-hover mb-2"
                         >
                             <ArrowLeft className="w-4 h-4" />
-                            Back to Profile
+                            {cameFromHallOfFame && !isEditMode
+                                ? 'Back to Hall of Fame'
+                                : isEditMode
+                                    ? 'Back to My Accomplishments'
+                                    : 'Back to Profile'}
                         </Link>
                         <div className="flex items-center gap-3">
                             <div className="p-2.5 rounded-xl bg-brand-primary text-white shadow-xs">
                                 <Award className="w-6 h-6" />
                             </div>
                             <div>
-                                <h1 className="text-2xl sm:text-3xl font-bold text-gray-900 tracking-tight">
-                                    Alumni Accomplishments
-                                </h1>
+                                <div className="flex items-center gap-2.5 flex-wrap">
+                                    <h1 className="text-2xl sm:text-3xl font-bold text-gray-900 tracking-tight">
+                                        {isEditMode ? 'Edit Accomplishment' : 'Alumni Accomplishments'}
+                                    </h1>
+                                    {isEditMode && editingRecord && (
+                                        <Badge
+                                            variant="secondary"
+                                            className={`text-xs font-semibold ${getStatusColor(editStatusName)}`}
+                                        >
+                                            {editStatusName}
+                                        </Badge>
+                                    )}
+                                </div>
                                 <p className="text-sm text-gray-600 mt-0.5">
-                                    Share your professional and academic milestones for USJ-R SEA alumni records and recognition.
+                                    {isEditMode
+                                        ? 'Update your submission details, board exam metadata, consent, or supporting document.'
+                                        : 'Share your professional and academic milestones for USJ-R SEA alumni records and recognition.'}
                                 </p>
                             </div>
                         </div>
                     </div>
                 </div>
 
+                {/* Admin Feedback Banner (Edit Mode) */}
+                {isEditMode && editingRecord?.adminNotes && (
+                    <Alert className="bg-amber-50 border-amber-200 text-amber-900">
+                        <MessageSquare className="h-5 w-5 text-amber-600" />
+                        <AlertTitle className="font-bold text-amber-900">Admin Note</AlertTitle>
+                        <AlertDescription className="text-amber-800 whitespace-pre-wrap">
+                            {editingRecord.adminNotes}
+                        </AlertDescription>
+                    </Alert>
+                )}
+
                 {/* Restricted Account Status Guard */}
                 {isRestricted && (
                     <Alert variant="destructive" className="bg-red-50 border-red-200 text-red-900">
                         <ShieldAlert className="h-5 w-5 text-red-600" />
                         <AlertTitle className="font-bold text-red-900">
-                            Submissions Unavailable ({restrictedReason} Account)
+                            {isEditMode ? 'Editing Unavailable' : 'Submissions Unavailable'} ({restrictedReason} Account)
                         </AlertTitle>
                         <AlertDescription className="text-red-800">
-                            Accounts with status <strong>{restrictedReason}</strong> cannot submit new accomplishments. Please contact the alumni office if you believe this is an error.
+                            Accounts with status <strong>{restrictedReason}</strong> cannot {isEditMode ? 'edit' : 'submit new'} accomplishments. Please contact the alumni office if you believe this is an error.
                         </AlertDescription>
                     </Alert>
                 )}
@@ -651,34 +685,40 @@ export function Accomplishments() {
                         </CardContent>
                     </Card>
 
-                    {/* Section 2: Dynamic 1–5 Accomplishment Entries */}
+                    {/* Section 2: Dynamic 1–5 Accomplishment Entries (locked to 1 in Edit Mode) */}
                     <Card className="bg-white border-gray-200 shadow-sm">
                         <CardHeader className="border-b border-gray-100 pb-4">
                             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                                 <div>
                                     <CardTitle className="text-lg font-bold text-gray-900 flex items-center gap-2">
                                         <Award className="w-5 h-5 text-brand-primary" />
-                                        Accomplishments ({fields.length} / {MAX_ENTRIES})
+                                        {isEditMode
+                                            ? 'Accomplishment Details'
+                                            : `Accomplishments (${fields.length} / ${MAX_ENTRIES})`}
                                     </CardTitle>
                                     <CardDescription className="text-sm text-gray-600">
-                                        Add up to 5 accomplishments per submission. Each entry may include 1 supporting file (PDF or image, max 10 MB).
+                                        {isEditMode
+                                            ? 'Edit your accomplishment details below. You may keep, remove, or replace your supporting document (PDF or image, max 10 MB).'
+                                            : 'Add up to 5 accomplishments per submission. Each entry may include 1 supporting file (PDF or image, max 10 MB).'}
                                     </CardDescription>
                                 </div>
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="sm"
-                                    disabled={isRestricted || submitting || fields.length >= MAX_ENTRIES}
-                                    onClick={() => append(createEmptyEntry())}
-                                    className="border-brand-primary text-brand-primary hover:bg-brand-primary hover:text-white font-semibold shrink-0"
-                                >
-                                    <Plus className="w-4 h-4" />
-                                    Add Accomplishment
-                                </Button>
+                                {!isEditMode && (
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        size="sm"
+                                        disabled={isRestricted || submitting || fields.length >= MAX_ENTRIES}
+                                        onClick={() => append(createEmptyEntry())}
+                                        className="border-brand-primary text-brand-primary hover:bg-brand-primary hover:text-white font-semibold shrink-0"
+                                    >
+                                        <Plus className="w-4 h-4" />
+                                        Add Accomplishment
+                                    </Button>
+                                )}
                             </div>
                         </CardHeader>
                         <CardContent className="pt-5 space-y-6">
-                            {fields.length >= MAX_ENTRIES && (
+                            {!isEditMode && fields.length >= MAX_ENTRIES && (
                                 <Alert className="bg-amber-50 border-amber-200 text-amber-900">
                                     <AlertTriangle className="h-4 w-4 text-amber-600" />
                                     <AlertDescription className="text-amber-800 text-xs sm:text-sm">
@@ -697,29 +737,31 @@ export function Accomplishments() {
                                         key={`${fieldItem.id}-${index}`}
                                         className="rounded-xl border border-gray-200 bg-gray-50/60 p-5 space-y-4"
                                     >
-                                        <div className="flex items-center justify-between gap-3 border-b border-gray-200/80 pb-3">
-                                            <div className="flex items-center gap-2">
-                                                <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-brand-primary text-white text-xs font-bold">
-                                                    {index + 1}
-                                                </span>
-                                                <h3 className="font-bold text-gray-900 text-sm sm:text-base">
-                                                    Accomplishment #{index + 1}
-                                                </h3>
+                                        {!isEditMode && (
+                                            <div className="flex items-center justify-between gap-3 border-b border-gray-200/80 pb-3">
+                                                <div className="flex items-center gap-2">
+                                                    <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-brand-primary text-white text-xs font-bold">
+                                                        {index + 1}
+                                                    </span>
+                                                    <h3 className="font-bold text-gray-900 text-sm sm:text-base">
+                                                        Accomplishment #{index + 1}
+                                                    </h3>
+                                                </div>
+                                                {fields.length > 1 && (
+                                                    <Button
+                                                        type="button"
+                                                        variant="ghost"
+                                                        size="sm"
+                                                        disabled={isRestricted || submitting}
+                                                        onClick={() => remove(index)}
+                                                        className="text-red-600 hover:text-red-700 hover:bg-red-50"
+                                                    >
+                                                        <Trash2 className="w-4 h-4" />
+                                                        Remove
+                                                    </Button>
+                                                )}
                                             </div>
-                                            {fields.length > 1 && (
-                                                <Button
-                                                    type="button"
-                                                    variant="ghost"
-                                                    size="sm"
-                                                    disabled={isRestricted || submitting}
-                                                    onClick={() => remove(index)}
-                                                    className="text-red-600 hover:text-red-700 hover:bg-red-50"
-                                                >
-                                                    <Trash2 className="w-4 h-4" />
-                                                    Remove
-                                                </Button>
-                                            )}
-                                        </div>
+                                        )}
 
                                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                             <div className="space-y-1.5">
@@ -880,10 +922,55 @@ export function Accomplishments() {
                                             </div>
                                         )}
 
-                                        <div className="space-y-1.5">
+                                        <div className="space-y-2">
                                             <Label className="text-sm font-semibold text-gray-800">
                                                 Attachment (if any)
                                             </Label>
+                                            {isEditMode && editingRecord?.attachmentPath && !watchedEntries?.[index]?.file && (
+                                                removeExistingAttachment ? (
+                                                    <div className="flex items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+                                                        <span>
+                                                            Current attachment ({editingRecord.attachmentOriginalName || 'file'}) will be removed when you save.
+                                                        </span>
+                                                        <Button
+                                                            type="button"
+                                                            size="sm"
+                                                            variant="ghost"
+                                                            disabled={isRestricted || submitting}
+                                                            onClick={() => setRemoveExistingAttachment(false)}
+                                                            className="h-7 px-2 text-xs text-amber-900 hover:bg-amber-100 shrink-0"
+                                                        >
+                                                            <RotateCcw className="w-3.5 h-3.5 mr-1" />
+                                                            Keep File
+                                                        </Button>
+                                                    </div>
+                                                ) : (
+                                                    <div className="flex items-center justify-between gap-3 rounded-lg border border-gray-200 bg-white px-3.5 py-2.5">
+                                                        <div className="flex items-center gap-2.5 min-w-0">
+                                                            <FileText className="w-4 h-4 text-brand-primary shrink-0" />
+                                                            <div className="min-w-0">
+                                                                <p className="text-xs font-semibold text-gray-900 truncate">
+                                                                    {editingRecord.attachmentOriginalName || 'Current supporting document'}
+                                                                </p>
+                                                                <p className="text-[11px] text-gray-500">
+                                                                    Current attachment (upload a new file below to replace it)
+                                                                </p>
+                                                            </div>
+                                                        </div>
+                                                        <Button
+                                                            type="button"
+                                                            size="sm"
+                                                            variant="ghost"
+                                                            disabled={isRestricted || submitting}
+                                                            onClick={() => setRemoveExistingAttachment(true)}
+                                                            className="h-7 px-2 text-xs text-red-600 hover:text-red-700 hover:bg-red-50 shrink-0"
+                                                        >
+                                                            <Trash2 className="w-3.5 h-3.5 mr-1" />
+                                                            Remove
+                                                        </Button>
+                                                    </div>
+                                                )
+                                            )}
                                             <Controller
                                                 key={`file-${fieldItem.id}-${index}`}
                                                 control={control}
@@ -891,8 +978,18 @@ export function Accomplishments() {
                                                 render={({ field }) => (
                                                     <AccomplishmentFileUpload
                                                         file={field.value ?? null}
-                                                        onFileSelect={(selectedFile) => field.onChange(selectedFile)}
+                                                        onFileSelect={(selectedFile) => {
+                                                            field.onChange(selectedFile);
+                                                            if (selectedFile) {
+                                                                setRemoveExistingAttachment(false);
+                                                            }
+                                                        }}
                                                         disabled={isRestricted || submitting}
+                                                        placeholderText={
+                                                            isEditMode && editingRecord?.attachmentPath && !removeExistingAttachment
+                                                                ? 'Click or drag to replace supporting document (optional)'
+                                                                : 'Click or drag to attach supporting document (optional)'
+                                                        }
                                                     />
                                                 )}
                                             />
@@ -947,283 +1044,49 @@ export function Accomplishments() {
 
                             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pt-2 border-t border-gray-100">
                                 <p className="text-xs text-gray-500">
-                                    All submissions start in <span className="font-semibold text-gray-700">Review</span> status and are kept private until verified by an administrator.
+                                    {isEditMode
+                                        ? 'Changes are saved immediately to your submission for administrator review.'
+                                        : (
+                                            <>
+                                                All submissions start in <span className="font-semibold text-gray-700">Review</span> status and are kept private until verified by an administrator.
+                                            </>
+                                        )}
                                 </p>
-                                <Button
-                                    type="submit"
-                                    disabled={isRestricted || submitting}
-                                    className="bg-brand-primary hover:bg-brand-primary-hover text-white font-semibold px-6 py-2.5 shadow-sm"
-                                >
-                                    {submitting ? (
-                                        <>
-                                            <Loader2 className="w-4 h-4 animate-spin" />
-                                            Submitting...
-                                        </>
-                                    ) : (
-                                        <>
-                                            <CheckCircle2 className="w-4 h-4" />
-                                            Submit Accomplishments
-                                        </>
+                                <div className="flex items-center gap-3 shrink-0">
+                                    {isEditMode && (
+                                        <Button
+                                            type="button"
+                                            variant="outline"
+                                            disabled={submitting}
+                                            onClick={() => navigate('/profile', { state: { activeTab: 'accomplishments' } })}
+                                            className="border-gray-300"
+                                        >
+                                            Cancel
+                                        </Button>
                                     )}
-                                </Button>
+                                    <Button
+                                        type="submit"
+                                        disabled={isRestricted || submitting}
+                                        className="bg-brand-primary hover:bg-brand-primary-hover text-white font-semibold px-6 py-2.5 shadow-sm"
+                                    >
+                                        {submitting ? (
+                                            <>
+                                                <Loader2 className="w-4 h-4 animate-spin" />
+                                                {isEditMode ? 'Saving...' : 'Submitting...'}
+                                            </>
+                                        ) : (
+                                            <>
+                                                <CheckCircle2 className="w-4 h-4" />
+                                                {isEditMode ? 'Save Changes' : 'Submit Accomplishments'}
+                                            </>
+                                        )}
+                                    </Button>
+                                </div>
                             </div>
                         </CardContent>
                     </Card>
                 </form>
-
-                {/* Section 4: My Submissions */}
-                <Card className="bg-white border-gray-200 shadow-sm">
-                    <CardHeader className="border-b border-gray-100 pb-4">
-                        <CardTitle className="text-lg font-bold text-gray-900 flex items-center gap-2">
-                            <Clock className="w-5 h-5 text-brand-secondary" />
-                            My Submissions ({submissions.length})
-                        </CardTitle>
-                        <CardDescription className="text-sm text-gray-600">
-                            Track verification status, administrator feedback, attachments, and withdraw pending entries while under review.
-                        </CardDescription>
-                    </CardHeader>
-                    <CardContent className="pt-5">
-                        {submissions.length === 0 ? (
-                            <div className="text-center py-10 text-gray-500">
-                                <Award className="w-10 h-10 mx-auto text-gray-300 mb-3" />
-                                <p className="font-medium text-gray-700">No accomplishments submitted yet.</p>
-                                <p className="text-sm mt-1">Use the form above to submit your milestones.</p>
-                            </div>
-                        ) : (
-                            <div className="space-y-4">
-                                {submissions.map((item) => {
-                                    const statusName = item.status?.statusName || 'Review';
-                                    const canWithdraw = statusName === 'Review';
-                                    const hasAttachment = Boolean(item.attachmentPath || item.attachmentOriginalName);
-
-                                    return (
-                                        <div
-                                            key={item.id}
-                                            className="rounded-xl border border-gray-200 bg-white p-5 space-y-3 hover:shadow-sm transition-shadow"
-                                        >
-                                            <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
-                                                <div className="space-y-1">
-                                                    <div className="flex flex-wrap items-center gap-2">
-                                                        <h4 className="font-bold text-base text-gray-900">{item.title}</h4>
-                                                        <Badge className={getStatusColor(statusName)}>
-                                                            {statusName}
-                                                        </Badge>
-                                                        {item.category?.categoryName && (
-                                                            <Badge variant="outline" className="border-gray-300 text-gray-700 bg-gray-50">
-                                                                {item.category.categoryName}
-                                                            </Badge>
-                                                        )}
-                                                    </div>
-                                                    <p className="text-xs text-gray-500">
-                                                        Submitted {formatDate(item.submittedAt, 'datetime')}
-                                                        {item.reviewDate ? ` • Reviewed ${formatDate(item.reviewDate, 'datetime')}` : ''}
-                                                    </p>
-                                                </div>
-
-                                                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                                                    {hasAttachment && (
-                                                        <>
-                                                            <Button
-                                                                type="button"
-                                                                variant="outline"
-                                                                size="sm"
-                                                                disabled={loadingAttachmentId === item.id}
-                                                                onClick={() => handleViewAttachment(item)}
-                                                                className="border-gray-300 text-gray-700 hover:bg-gray-50"
-                                                            >
-                                                                {loadingAttachmentId === item.id ? (
-                                                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                                                ) : (
-                                                                    <Eye className="w-3.5 h-3.5" />
-                                                                )}
-                                                                View Attachment
-                                                            </Button>
-                                                            <Button
-                                                                type="button"
-                                                                variant="outline"
-                                                                size="sm"
-                                                                disabled={loadingAttachmentId === item.id}
-                                                                onClick={() => handleDownloadAttachment(item)}
-                                                                className="border-gray-300 text-gray-700 hover:bg-gray-50"
-                                                            >
-                                                                <Download className="w-3.5 h-3.5" />
-                                                                Download
-                                                            </Button>
-                                                        </>
-                                                    )}
-
-                                                    <Button
-                                                        type="button"
-                                                        variant="outline"
-                                                        size="sm"
-                                                        disabled={!canWithdraw || withdrawingId === item.id}
-                                                        onClick={() => canWithdraw && setWithdrawTarget(item)}
-                                                        title={
-                                                            canWithdraw
-                                                                ? 'Withdraw this submission'
-                                                                : 'Only submissions in Review status can be withdrawn'
-                                                        }
-                                                        className={
-                                                            canWithdraw
-                                                                ? 'border-red-200 text-red-600 hover:bg-red-50 hover:text-red-700'
-                                                                : 'border-gray-200 text-gray-400 cursor-not-allowed'
-                                                        }
-                                                    >
-                                                        <Trash2 className="w-3.5 h-3.5" />
-                                                        Withdraw
-                                                    </Button>
-                                                </div>
-                                            </div>
-
-                                            {item.details && (
-                                                <p className="text-sm text-gray-700 whitespace-pre-line">{item.details}</p>
-                                            )}
-
-                                            {item.isBoardExam && (
-                                                <div className="rounded-lg bg-amber-50/70 border border-amber-200/80 px-3.5 py-2.5 text-xs text-amber-950 flex flex-wrap gap-x-4 gap-y-1">
-                                                    {item.examName && (
-                                                        <span>
-                                                            <strong>Exam:</strong> {item.examName}
-                                                        </span>
-                                                    )}
-                                                    {item.examYear != null && (
-                                                        <span>
-                                                            <strong>Year:</strong> {item.examYear}
-                                                        </span>
-                                                    )}
-                                                    {item.boardRank != null && (
-                                                        <span>
-                                                            <strong>Rank:</strong> Top {item.boardRank}
-                                                        </span>
-                                                    )}
-                                                    {item.boardRating != null && (
-                                                        <span>
-                                                            <strong>Rating:</strong> {item.boardRating}%
-                                                        </span>
-                                                    )}
-                                                </div>
-                                            )}
-
-                                            <div className="flex flex-wrap gap-x-6 gap-y-1 text-xs text-gray-500 pt-1">
-                                                <span>
-                                                    <strong className="text-gray-700">Education Status:</strong>{' '}
-                                                    {getEducationStatusLabel(item.educationStatus, item.educationStatusOther)}
-                                                </span>
-                                                <span>
-                                                    <strong className="text-gray-700">Consent:</strong>{' '}
-                                                    {getPublicationConsentLabel(item.publicationConsent)}
-                                                </span>
-                                                {item.attachmentOriginalName && (
-                                                    <span className="inline-flex items-center gap-1">
-                                                        <FileText className="w-3.5 h-3.5 text-gray-400" />
-                                                        {item.attachmentOriginalName}
-                                                    </span>
-                                                )}
-                                            </div>
-
-                                            {item.adminNotes && (
-                                                <div className="rounded-lg bg-blue-50 border border-blue-200 p-3 flex items-start gap-2.5">
-                                                    <MessageSquare className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
-                                                    <div className="text-xs sm:text-sm text-blue-950">
-                                                        <p className="font-semibold text-blue-900">Administrator Notes</p>
-                                                        <p className="mt-0.5 whitespace-pre-line">{item.adminNotes}</p>
-                                                    </div>
-                                                </div>
-                                            )}
-                                        </div>
-                                    );
-                                })}
-                            </div>
-                        )}
-                    </CardContent>
-                </Card>
             </div>
-
-            {/* Withdraw Confirmation Dialog */}
-            <AlertDialog open={Boolean(withdrawTarget)} onOpenChange={(open) => !open && setWithdrawTarget(null)}>
-                <AlertDialogContent className="bg-white">
-                    <AlertDialogHeader>
-                        <AlertDialogTitle>Withdraw Accomplishment?</AlertDialogTitle>
-                        <AlertDialogDescription>
-                            Are you sure you want to withdraw <strong>{withdrawTarget?.title}</strong>? This action cannot be undone and any attached file will be permanently removed.
-                        </AlertDialogDescription>
-                    </AlertDialogHeader>
-                    <AlertDialogFooter>
-                        <AlertDialogCancel disabled={Boolean(withdrawingId)}>Cancel</AlertDialogCancel>
-                        <AlertDialogAction
-                            onClick={(e) => {
-                                e.preventDefault();
-                                handleConfirmWithdraw();
-                            }}
-                            disabled={Boolean(withdrawingId)}
-                            className="bg-red-600 hover:bg-red-700 text-white"
-                        >
-                            {withdrawingId ? (
-                                <>
-                                    <Loader2 className="w-4 h-4 animate-spin" />
-                                    Withdrawing...
-                                </>
-                            ) : (
-                                'Confirm Withdraw'
-                            )}
-                        </AlertDialogAction>
-                    </AlertDialogFooter>
-                </AlertDialogContent>
-            </AlertDialog>
-
-            {/* Attachment Preview Dialog */}
-            <Dialog open={Boolean(attachmentPreview)} onOpenChange={(open) => !open && closeAttachmentPreview()}>
-                <DialogContent className="bg-white max-w-3xl w-full">
-                    <DialogHeader>
-                        <DialogTitle className="truncate pr-6">{attachmentPreview?.fileName}</DialogTitle>
-                        <DialogDescription>
-                            {attachmentPreview?.accomplishment.title}
-                        </DialogDescription>
-                    </DialogHeader>
-                    {attachmentPreview && (
-                        <div className="space-y-4">
-                            {attachmentPreview.mimeType.startsWith('image/') ? (
-                                <div className="rounded-lg border border-gray-200 bg-gray-50 p-2 max-h-[65vh] overflow-auto flex justify-center">
-                                    <img
-                                        src={attachmentPreview.objectUrl}
-                                        alt={attachmentPreview.fileName}
-                                        className="max-h-[60vh] object-contain rounded"
-                                    />
-                                </div>
-                            ) : attachmentPreview.mimeType === 'application/pdf' ? (
-                                <div className="rounded-lg border border-gray-200 overflow-hidden h-[65vh] bg-gray-100">
-                                    <iframe
-                                        src={attachmentPreview.objectUrl}
-                                        title={attachmentPreview.fileName}
-                                        className="w-full h-full"
-                                    />
-                                </div>
-                            ) : (
-                                <p className="text-sm text-gray-600">
-                                    Preview is unavailable for this file type. Use Download below to open the file.
-                                </p>
-                            )}
-                            <div className="flex justify-end gap-2">
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    onClick={() => handleDownloadAttachment(attachmentPreview.accomplishment)}
-                                >
-                                    <Download className="w-4 h-4" />
-                                    Download File
-                                </Button>
-                                <Button
-                                    type="button"
-                                    onClick={closeAttachmentPreview}
-                                    className="bg-brand-primary hover:bg-brand-primary-hover text-white"
-                                >
-                                    Close
-                                </Button>
-                            </div>
-                        </div>
-                    )}
-                </DialogContent>
-            </Dialog>
         </div>
     );
 }

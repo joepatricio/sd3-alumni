@@ -118,7 +118,7 @@ const BANNER_POOL: Array<string | null> = [
 
 interface EntryPlan {
   category: string;
-  status: 'Review' | 'Verified' | 'Dubious' | 'Archived';
+  status: 'Review' | 'Verified' | 'Dubious' | 'Rejected' | 'Archived';
   topnotcher?: boolean;
   rank?: number;
   rating?: number;
@@ -238,6 +238,7 @@ const BATCH_PLANS: BatchPlan[] = [
     entries: [
       { category: 'Postgraduate Studies', status: 'Verified', templateIdx: 2 },
       { category: 'Other', status: 'Dubious', templateIdx: 0 },
+      { category: 'Award / Honor', status: 'Rejected', templateIdx: 1 },
     ],
   },
 ];
@@ -324,7 +325,7 @@ async function main() {
   const contentStatusByName = new Map(contentStatuses.map(s => [s.statusName, s.id]));
   const degreeByAbbr = new Map(degrees.map(d => [d.degreeAbbr, d]));
 
-  for (const requiredStatus of ['Review', 'Verified', 'Dubious', 'Archived']) {
+  for (const requiredStatus of ['Review', 'Verified', 'Dubious', 'Rejected', 'Archived']) {
     if (!accStatusByName.has(requiredStatus)) {
       throw new Error(`Missing required AccomplishmentStatus: ${requiredStatus}`);
     }
@@ -451,9 +452,11 @@ async function main() {
             ? 'Verified against official PRC / institutional records.'
             : entry.status === 'Dubious'
               ? 'Pending clearer supporting documentation from alumnus.'
-              : entry.status === 'Archived'
-                ? 'Archived after annual alumni reporting cycle.'
-                : null;
+              : entry.status === 'Rejected'
+                ? 'Submission rejected: could not be verified against official records.'
+                : entry.status === 'Archived'
+                  ? 'Archived after annual alumni reporting cycle.'
+                  : null;
 
         const created = await tx.accomplishment.create({
           data: {
