@@ -83,7 +83,7 @@ test('AdminUsers filter storage', async (t) => {
             searchTerm: 'Juan',
             searchBatch: '2020',
             searchReason: 'verified',
-            degree: 'deg-bsce',
+            degrees: ['deg-bsce', 'deg-bsme'],
             batchRange: 'Custom Range',
             customMinBatch: '2018',
             customMaxBatch: '2024',
@@ -274,7 +274,7 @@ test('AdminAccomplishments filter storage', async (t) => {
             searchAlumnus: 'Maria',
             searchText: 'Licensure',
             categories: ['Board / Licensure Exam (Topnotchers)', 'Research Grant'],
-            consent: 'full_name',
+            consent: ['full_name', 'general_terms'],
             datePreset: 'this_year',
             startDate: '2026-01-01',
             endDate: '2026-12-31',
@@ -290,7 +290,7 @@ test('AdminAccomplishments filter storage', async (t) => {
         assert.equal(storage.getItem(ADMIN_FILTER_STORAGE_KEYS.accomplishments), null);
     });
 
-    await t.test('sanitizes invalid accomplishments filter values', () => {
+    await t.test('sanitizes invalid accomplishments filter values and upgrades legacy string consent', () => {
         const sanitized = sanitizeAdminAccomplishmentsFilters({
             activeTab: '',
             categories: [],
@@ -302,6 +302,11 @@ test('AdminAccomplishments filter storage', async (t) => {
         });
 
         assert.deepEqual(sanitized, DEFAULT_ADMIN_ACCOMPLISHMENTS_FILTERS);
+
+        const upgraded = sanitizeAdminAccomplishmentsFilters({
+            consent: 'full_name',
+        });
+        assert.deepEqual(upgraded.consent, ['full_name']);
     });
 });
 

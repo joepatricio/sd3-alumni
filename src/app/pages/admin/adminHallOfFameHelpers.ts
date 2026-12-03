@@ -22,7 +22,7 @@ export const HALL_OF_FAME_ASSIGNABLE_STATUSES = [
 
 export const HALL_OF_FAME_DEGREE_CATEGORIES = [
     'All',
-    'SEA only',
+    'SEA',
     'BSME',
     'BSCE',
     'BSIE',

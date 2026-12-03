@@ -1177,6 +1177,41 @@ const hasValidAccomplishmentMagicBytes = (filePath, mimeType) => {
 
 const ACCOMPLISHMENT_RESTRICTED_STATUSES = new Set(['Suspended', 'Banned', 'Pending', 'Deactivated']);
 const ACCOMPLISHMENT_PUBLICATION_CONSENTS = new Set(['full_name', 'general_terms', 'internal_only']);
+const ACCOMPLISHMENT_EDITABLE_STATUSES = new Set(['Review', 'Dubious']);
+const REJECTED_ACCOMPLISHMENT_ARCHIVE_DAYS = 30;
+
+async function archiveExpiredRejectedAccomplishments() {
+    try {
+        const statuses = await prisma.accomplishmentStatus.findMany({
+            where: { statusName: { in: ['Rejected', 'Archived'] } }
+        });
+        const rejectedStatus = statuses.find(s => s.statusName === 'Rejected');
+        const archivedStatus = statuses.find(s => s.statusName === 'Archived');
+        if (!rejectedStatus || !archivedStatus) return 0;
+
+        const cutoff = new Date(Date.now() - REJECTED_ACCOMPLISHMENT_ARCHIVE_DAYS * 24 * 60 * 60 * 1000);
+        const result = await prisma.accomplishment.updateMany({
+            where: {
+                accomplishmentStatusId: rejectedStatus.id,
+                OR: [
+                    { reviewDate: { lt: cutoff } },
+                    { reviewDate: null, submittedAt: { lt: cutoff } }
+                ]
+            },
+            data: {
+                accomplishmentStatusId: archivedStatus.id
+            }
+        });
+        if (result.count > 0) {
+            adminDashboardStatsCache = null;
+            console.log(`[Cleanup] Auto-archived ${result.count} rejected accomplishment(s) older than ${REJECTED_ACCOMPLISHMENT_ARCHIVE_DAYS} days.`);
+        }
+        return result.count;
+    } catch (err) {
+        console.error('[Cleanup] Failed to auto-archive expired rejected accomplishments:', err);
+        return 0;
+    }
+}
 
 const cleanupUploadedFiles = (files) => {
     if (!files) return;
@@ -1503,10 +1538,56 @@ app.post(
     }
 );
 
+const handleAccomplishmentEditUpload = (req, res, next) => {
+    if (!req.is('multipart/form-data')) {
+        return next();
+    }
+    accomplishmentUpload.fields([
+        { name: 'attachment', maxCount: 1 },
+        { name: 'attachment_0', maxCount: 1 }
+    ])(req, res, (err) => {
+        if (err) {
+            cleanupUploadedFiles(req.files);
+            if (err instanceof multer.MulterError) {
+                if (err.code === 'LIMIT_FILE_SIZE') {
+                    return res.status(400).json({ error: 'Attachment exceeds the maximum allowed size of 10 MB' });
+                }
+                if (err.code === 'LIMIT_FILE_COUNT' || err.code === 'LIMIT_UNEXPECTED_FILE') {
+                    return res.status(400).json({ error: 'Invalid attachment field or more than one attachment provided' });
+                }
+                return res.status(400).json({ error: err.message });
+            }
+            return res.status(400).json({ error: err.message || 'Invalid file upload' });
+        }
+        next();
+    });
+};
+
+const unlinkAccomplishmentAttachment = (userId, attachmentPath) => {
+    if (!attachmentPath) return;
+    const userDir = path.resolve(uploadsBaseDir, 'accomplishments', userId);
+    const normalizedRel = String(attachmentPath).replace(/^[/\\]+/, '');
+    const resolvedPath = path.resolve(
+        normalizedRel.startsWith('uploads') ? path.dirname(uploadsBaseDir) : uploadsBaseDir,
+        normalizedRel
+    );
+    if (resolvedPath.startsWith(userDir + path.sep) && fs.existsSync(resolvedPath)) {
+        try {
+            fs.unlinkSync(resolvedPath);
+        } catch (unlinkErr) {
+            console.warn('Failed to unlink accomplishment attachment:', resolvedPath, unlinkErr.message);
+        }
+    }
+};
+
 app.get('/api/accomplishments/me', authenticateToken, async (req, res) => {
     try {
+        await archiveExpiredRejectedAccomplishments();
         const accomplishments = await prisma.accomplishment.findMany({
-            where: { userId: req.user.id },
+            where: {
+                userId: req.user.id,
+                status: { statusName: { not: 'Archived' } }
+            },
             orderBy: { submittedAt: 'desc' },
             include: {
                 status: true,
@@ -1521,14 +1602,40 @@ app.get('/api/accomplishments/me', authenticateToken, async (req, res) => {
     }
 });
 
-app.patch('/api/accomplishments/:id', authenticateToken, async (req, res) => {
+app.get('/api/accomplishments/:id', authenticateToken, async (req, res) => {
     try {
+        await archiveExpiredRejectedAccomplishments();
+        const existing = await prisma.accomplishment.findUnique({
+            where: { id: req.params.id },
+            include: {
+                status: true,
+                category: true,
+                admin: { select: { id: true, username: true } }
+            }
+        });
+        if (!existing) {
+            return res.status(404).json({ error: 'Accomplishment not found' });
+        }
+        if (existing.userId !== req.user.id) {
+            return res.status(403).json({ error: 'Forbidden: You may only view your own accomplishments' });
+        }
+        return res.json(existing);
+    } catch (error) {
+        console.error('Error fetching accomplishment:', error);
+        return res.status(500).json({ error: 'Failed to fetch accomplishment' });
+    }
+});
+
+app.patch('/api/accomplishments/:id', authenticateToken, handleAccomplishmentEditUpload, async (req, res) => {
+    try {
+        await archiveExpiredRejectedAccomplishments();
         const userRecord = await prisma.user.findUnique({
             where: { id: req.user.id },
             include: { userStatus: true }
         });
         const statusName = userRecord?.userStatus?.statusName || '';
         if (ACCOMPLISHMENT_RESTRICTED_STATUSES.has(statusName)) {
+            cleanupUploadedFiles(req.files);
             return res.status(403).json({
                 error: `Forbidden: Accounts with status "${statusName}" cannot edit accomplishments.`
             });
@@ -1540,18 +1647,47 @@ app.patch('/api/accomplishments/:id', authenticateToken, async (req, res) => {
         });
 
         if (!existing) {
+            cleanupUploadedFiles(req.files);
             return res.status(404).json({ error: 'Accomplishment not found' });
         }
         if (existing.userId !== req.user.id) {
+            cleanupUploadedFiles(req.files);
             return res.status(403).json({ error: 'Forbidden: You may only edit your own accomplishments' });
         }
-        if (existing.status?.statusName !== 'Review') {
-            return res.status(400).json({ error: 'Only accomplishments in Review status can be edited' });
+        if (!ACCOMPLISHMENT_EDITABLE_STATUSES.has(existing.status?.statusName)) {
+            cleanupUploadedFiles(req.files);
+            return res.status(400).json({ error: 'Only accomplishments in Review or Dubious status can be edited' });
+        }
+
+        const uploadedFile = req.files?.attachment?.[0] || req.files?.attachment_0?.[0] || null;
+        if (uploadedFile?.path && !hasValidAccomplishmentMagicBytes(uploadedFile.path, uploadedFile.mimetype)) {
+            cleanupUploadedFiles(req.files);
+            return res.status(400).json({
+                error: 'Invalid file content: file signature does not match the declared file type (PDF, JPG, PNG, or WEBP).'
+            });
         }
 
         const body = req.body || {};
+        let nextStatusId;
+        if (body.status !== undefined) {
+            const requestedStatus = String(body.status).trim();
+            if (requestedStatus !== 'Archived') {
+                cleanupUploadedFiles(req.files);
+                return res.status(400).json({ error: 'Users may only change accomplishment status to Archived' });
+            }
+            const archivedStatus = await prisma.accomplishmentStatus.findFirst({
+                where: { statusName: 'Archived' }
+            });
+            if (!archivedStatus) {
+                cleanupUploadedFiles(req.files);
+                return res.status(500).json({ error: 'Accomplishment Archived status is not configured in the database' });
+            }
+            nextStatusId = archivedStatus.id;
+        }
+
         const nextTitle = body.title !== undefined ? String(body.title).trim() : existing.title;
         if (!nextTitle) {
+            cleanupUploadedFiles(req.files);
             return res.status(400).json({ error: 'Accomplishment title is required' });
         }
 
@@ -1562,6 +1698,7 @@ app.patch('/api/accomplishments/:id', authenticateToken, async (req, res) => {
             where: { id: nextCategoryId }
         });
         if (!categoryRecord) {
+            cleanupUploadedFiles(req.files);
             return res.status(400).json({ error: 'Invalid accomplishmentCategoryId' });
         }
 
@@ -1569,6 +1706,7 @@ app.patch('/api/accomplishments/:id', authenticateToken, async (req, res) => {
             ? String(body.publicationConsent).trim()
             : existing.publicationConsent;
         if (!ACCOMPLISHMENT_PUBLICATION_CONSENTS.has(nextConsent)) {
+            cleanupUploadedFiles(req.files);
             return res.status(400).json({ error: 'Invalid publicationConsent value' });
         }
 
@@ -1578,6 +1716,8 @@ app.patch('/api/accomplishments/:id', authenticateToken, async (req, res) => {
         const nextContactPhone = body.contactPhone !== undefined
             ? (String(body.contactPhone).trim() || null)
             : existing.contactPhone;
+        const updateProfilePhone =
+            body.updateProfilePhone === true || body.updateProfilePhone === 'true';
         const nextEducationStatus = body.educationStatus !== undefined
             ? (String(body.educationStatus).trim() || null)
             : existing.educationStatus;
@@ -1587,6 +1727,7 @@ app.patch('/api/accomplishments/:id', authenticateToken, async (req, res) => {
                 : existing.educationStatusOther)
             : null;
         if (nextEducationStatus === '5' && !nextEducationStatusOther) {
+            cleanupUploadedFiles(req.files);
             return res.status(400).json({ error: 'Please specify your current education status.' });
         }
 
@@ -1601,6 +1742,7 @@ app.patch('/api/accomplishments/:id', authenticateToken, async (req, res) => {
                 ? String(body.examName).trim()
                 : (existing.examName || '').trim();
             if (!nextExamName) {
+                cleanupUploadedFiles(req.files);
                 return res.status(400).json({ error: 'Exam name is required for Board / Licensure Exam entries' });
             }
 
@@ -1609,6 +1751,7 @@ app.patch('/api/accomplishments/:id', authenticateToken, async (req, res) => {
                 if (rawYear) {
                     const parsedYear = Number(rawYear);
                     if (!Number.isInteger(parsedYear) || parsedYear < 1950 || parsedYear > 2100) {
+                        cleanupUploadedFiles(req.files);
                         return res.status(400).json({ error: 'Invalid examYear (must be an integer between 1950 and 2100)' });
                     }
                     nextExamYear = parsedYear;
@@ -1622,6 +1765,7 @@ app.patch('/api/accomplishments/:id', authenticateToken, async (req, res) => {
                 if (rawRank) {
                     const parsedRank = Number(rawRank);
                     if (!Number.isInteger(parsedRank) || parsedRank < 1) {
+                        cleanupUploadedFiles(req.files);
                         return res.status(400).json({ error: 'Invalid boardRank (must be a positive integer)' });
                     }
                     nextBoardRank = parsedRank;
@@ -1635,6 +1779,7 @@ app.patch('/api/accomplishments/:id', authenticateToken, async (req, res) => {
                 if (rawRating) {
                     const parsedRating = Number(rawRating);
                     if (!Number.isFinite(parsedRating) || parsedRating < 0 || parsedRating > 100) {
+                        cleanupUploadedFiles(req.files);
                         return res.status(400).json({ error: 'Invalid boardRating (must be between 0 and 100)' });
                     }
                     nextBoardRating = parsedRating;
@@ -1644,31 +1789,75 @@ app.patch('/api/accomplishments/:id', authenticateToken, async (req, res) => {
             }
         }
 
-        const updated = await prisma.accomplishment.update({
-            where: { id: existing.id },
-            data: {
-                title: nextTitle,
-                details: nextDetails,
-                accomplishmentCategoryId: categoryRecord.id,
-                publicationConsent: nextConsent,
-                contactPhone: nextContactPhone,
-                educationStatus: nextEducationStatus,
-                educationStatusOther: nextEducationStatusOther,
-                isBoardExam,
-                examName: nextExamName,
-                examYear: nextExamYear,
-                boardRank: nextBoardRank,
-                boardRating: nextBoardRating,
-            },
-            include: {
-                status: true,
-                category: true,
-                admin: { select: { id: true, username: true } }
+        const removeAttachment = body.removeAttachment === true || body.removeAttachment === 'true';
+        const attachmentData = {};
+        let oldAttachmentToUnlink = null;
+
+        if (uploadedFile) {
+            attachmentData.attachmentPath = `uploads/accomplishments/${req.user.id}/${uploadedFile.filename}`;
+            attachmentData.attachmentOriginalName = uploadedFile.originalname;
+            attachmentData.attachmentMimeType = uploadedFile.mimetype;
+            attachmentData.attachmentSize = uploadedFile.size;
+            if (existing.attachmentPath) {
+                oldAttachmentToUnlink = existing.attachmentPath;
             }
+        } else if (removeAttachment) {
+            attachmentData.attachmentPath = null;
+            attachmentData.attachmentOriginalName = null;
+            attachmentData.attachmentMimeType = null;
+            attachmentData.attachmentSize = null;
+            if (existing.attachmentPath) {
+                oldAttachmentToUnlink = existing.attachmentPath;
+            }
+        }
+
+        const updated = await prisma.$transaction(async (tx) => {
+            const row = await tx.accomplishment.update({
+                where: { id: existing.id },
+                data: {
+                    title: nextTitle,
+                    details: nextDetails,
+                    accomplishmentCategoryId: categoryRecord.id,
+                    publicationConsent: nextConsent,
+                    contactPhone: nextContactPhone,
+                    educationStatus: nextEducationStatus,
+                    educationStatusOther: nextEducationStatusOther,
+                    isBoardExam,
+                    examName: nextExamName,
+                    examYear: nextExamYear,
+                    boardRank: nextBoardRank,
+                    boardRating: nextBoardRating,
+                    ...(nextStatusId ? { accomplishmentStatusId: nextStatusId } : {}),
+                    ...attachmentData,
+                },
+                include: {
+                    status: true,
+                    category: true,
+                    admin: { select: { id: true, username: true } }
+                }
+            });
+
+            if (updateProfilePhone && nextContactPhone) {
+                await tx.profile.updateMany({
+                    where: { userId: req.user.id },
+                    data: { phone: nextContactPhone }
+                });
+            }
+
+            return row;
         });
+
+        if (nextStatusId) {
+            adminDashboardStatsCache = null;
+        }
+
+        if (oldAttachmentToUnlink) {
+            unlinkAccomplishmentAttachment(existing.userId, oldAttachmentToUnlink);
+        }
 
         return res.json(updated);
     } catch (error) {
+        cleanupUploadedFiles(req.files);
         console.error('Error updating accomplishment:', error);
         return res.status(500).json({ error: 'Failed to update accomplishment' });
     }
@@ -1687,8 +1876,8 @@ app.delete('/api/accomplishments/:id', authenticateToken, async (req, res) => {
         if (existing.userId !== req.user.id) {
             return res.status(403).json({ error: 'Forbidden: You may only withdraw your own accomplishments' });
         }
-        if (existing.status?.statusName !== 'Review') {
-            return res.status(400).json({ error: 'Only accomplishments in Review status can be withdrawn' });
+        if (!ACCOMPLISHMENT_EDITABLE_STATUSES.has(existing.status?.statusName)) {
+            return res.status(400).json({ error: 'Only accomplishments in Review or Dubious status can be withdrawn' });
         }
 
         await prisma.accomplishment.delete({
@@ -1698,19 +1887,7 @@ app.delete('/api/accomplishments/:id', authenticateToken, async (req, res) => {
         adminDashboardStatsCache = null;
 
         if (existing.attachmentPath) {
-            const userDir = path.resolve(uploadsBaseDir, 'accomplishments', existing.userId);
-            const normalizedRel = String(existing.attachmentPath).replace(/^[/\\]+/, '');
-            const resolvedPath = path.resolve(
-                normalizedRel.startsWith('uploads') ? path.dirname(uploadsBaseDir) : uploadsBaseDir,
-                normalizedRel
-            );
-            if (resolvedPath.startsWith(userDir + path.sep) && fs.existsSync(resolvedPath)) {
-                try {
-                    fs.unlinkSync(resolvedPath);
-                } catch (unlinkErr) {
-                    console.warn('Failed to unlink withdrawn accomplishment attachment:', resolvedPath, unlinkErr.message);
-                }
-            }
+            unlinkAccomplishmentAttachment(existing.userId, existing.attachmentPath);
         }
 
         return res.json({ message: 'Accomplishment withdrawn successfully' });
@@ -1773,19 +1950,25 @@ app.get('/api/accomplishments/:id/attachment', async (req, res) => {
         }
 
         const accomplishment = await prisma.accomplishment.findUnique({
-            where: { id: req.params.id }
+            where: { id: req.params.id },
+            include: { status: true }
         });
 
         if (!accomplishment || !accomplishment.attachmentPath) {
             return res.status(404).json({ error: 'Attachment not found' });
         }
 
+        const isAdminActor = bearerActor ? bearerActor.role === 'admin' : Boolean(cookieAdminActor);
         const isAuthorized = bearerActor
             ? (bearerActor.role === 'admin' || bearerActor.id === accomplishment.userId)
             : (Boolean(cookieAdminActor) || (cookieUserActor && cookieUserActor.id === accomplishment.userId));
 
         if (!isAuthorized) {
             return res.status(403).json({ error: 'Forbidden: You do not have permission to access this attachment' });
+        }
+
+        if (!isAdminActor && accomplishment.status?.statusName === 'Archived') {
+            return res.status(404).json({ error: 'Attachment not found' });
         }
 
         const userDir = path.resolve(uploadsBaseDir, 'accomplishments', accomplishment.userId);
@@ -2561,6 +2744,7 @@ const adminAccomplishmentInclude = {
 // Admin GET Accomplishments
 app.get('/api/admin/accomplishments', authenticateAdminToken, async (req, res) => {
     try {
+        await archiveExpiredRejectedAccomplishments();
         const hasPage = req.query._page !== undefined;
         const hasPerPage = req.query._per_page !== undefined;
         const hasLimit = req.query._limit !== undefined;
@@ -4046,10 +4230,17 @@ app.get('/api/admin/users', authenticateAdminToken, async (req, res) => {
         const cleanQuery = { ...req.query };
         const rawBoardFilter = String(cleanQuery._boardFilter ?? cleanQuery.boardFilter ?? '').trim();
         const rawExamKeyword = String(cleanQuery._examKeyword ?? cleanQuery.examKeyword ?? '').trim();
+        const rawIncludeBoardPerformance = String(
+            cleanQuery._includeBoardPerformance ?? cleanQuery.includeBoardPerformance ?? ''
+        ).trim().toLowerCase();
+        const includeBoardPerformance =
+            rawIncludeBoardPerformance === 'true' || rawIncludeBoardPerformance === '1';
         delete cleanQuery._boardFilter;
         delete cleanQuery.boardFilter;
         delete cleanQuery._examKeyword;
         delete cleanQuery.examKeyword;
+        delete cleanQuery._includeBoardPerformance;
+        delete cleanQuery.includeBoardPerformance;
 
         const parsedWhere = parseWhere(cleanQuery, 'user');
         let where = enforceVerifiedAccomplishmentsFilter(parsedWhere);
@@ -4140,7 +4331,9 @@ app.get('/api/admin/users', authenticateAdminToken, async (req, res) => {
             }
             const orderedUsers = targetIds.map(id => userById.get(id)).filter(Boolean);
             const enrichedWithRecords = await attachCurrentRecords(orderedUsers);
-            const enriched = await attachVerifiedAccomplishments(enrichedWithRecords);
+            const enriched = includeBoardPerformance
+                ? await attachVerifiedAccomplishments(enrichedWithRecords)
+                : enrichedWithRecords;
 
             if (isPaginated) {
                 const totalPages = Math.ceil(totalItems / perPage);
@@ -4171,7 +4364,9 @@ app.get('/api/admin/users', authenticateAdminToken, async (req, res) => {
                 prisma.user.count({ where })
             ]);
             const enrichedWithRecords = await attachCurrentRecords(users);
-            const enriched = await attachVerifiedAccomplishments(enrichedWithRecords);
+            const enriched = includeBoardPerformance
+                ? await attachVerifiedAccomplishments(enrichedWithRecords)
+                : enrichedWithRecords;
             const totalPages = Math.ceil(totalItems / perPage);
             return res.json({
                 first: 1,
@@ -4191,7 +4386,9 @@ app.get('/api/admin/users', authenticateAdminToken, async (req, res) => {
             select: adminUserListSelect
         });
         const enrichedWithRecords = await attachCurrentRecords(users);
-        const enriched = await attachVerifiedAccomplishments(enrichedWithRecords);
+        const enriched = includeBoardPerformance
+            ? await attachVerifiedAccomplishments(enrichedWithRecords)
+            : enrichedWithRecords;
         return res.json(formatOutput('user', enriched));
     } catch (error) {
         console.error('Failed to fetch admin users:', error);
@@ -6371,9 +6568,12 @@ app.post('/api/donations/webhook', async (req, res) => {
 // =======================
 // CRON: ABANDONED CHECKOUT CLEANUP
 // =======================
-// Runs every hour to delete 'Pending' donations older than 24 hours.
+// Runs every hour to delete 'Pending' donations older than 24 hours
+// and auto-archive 'Rejected' accomplishments older than 30 days.
+archiveExpiredRejectedAccomplishments();
 setInterval(async () => {
     try {
+        await archiveExpiredRejectedAccomplishments();
         const pendingStatus = await prisma.donationStatus.findFirst({ where: { statusName: 'Pending' } });
         if (pendingStatus) {
             const yesterday = new Date();

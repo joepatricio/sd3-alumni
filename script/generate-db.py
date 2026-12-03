@@ -104,6 +104,7 @@ ACCOMPLISHMENT_STATUS = [
     {"statusName": "Review"},
     {"statusName": "Verified"},
     {"statusName": "Dubious"},
+    {"statusName": "Rejected"},
     {"statusName": "Archived"}
 ]
 for base in ACCOMPLISHMENT_STATUS:
@@ -890,7 +891,7 @@ def generate_phase_6(USER, PROFILE, USER_STATISTICS, USER_ACHIEVEMENT):
         ]},
         {"size": 3, "consent": "general_terms", "edu": "2", "entries": [
             {"category": "Postgraduate Studies", "status": "Verified"},
-            {"category": "Award / Honor", "status": "Verified"},
+            {"category": "Award / Honor", "status": "Rejected"},
             {"category": "Other", "status": "Dubious"},
         ]},
         {"size": 1, "consent": "full_name", "edu": "1", "entries": [
@@ -899,6 +900,10 @@ def generate_phase_6(USER, PROFILE, USER_STATISTICS, USER_ACHIEVEMENT):
         {"size": 2, "consent": "full_name", "edu": "3", "entries": [
             {"category": "Research Grant", "status": "Verified"},
             {"category": "Speaking Immersion", "status": "Review"},
+        ]},
+        {"size": 2, "consent": "internal_only", "edu": "1", "entries": [
+            {"category": "Board / Licensure Exam", "status": "Rejected", "topnotcher": False},
+            {"category": "Other", "status": "Review"},
         ]},
     ]
 
@@ -952,13 +957,20 @@ def generate_phase_6(USER, PROFILE, USER_STATISTICS, USER_ACHIEVEMENT):
             admin_id = None
             admin_notes = None
             if status_name != "Review":
-                review_dt = random_date_between(submitted_dt, NOW)
+                if status_name == "Rejected":
+                    # Keep generated Rejected entries within the 30-day window before auto-archiving
+                    min_reject_dt = max(submitted_dt, NOW - datetime.timedelta(days=20))
+                    review_dt = random_date_between(min_reject_dt, NOW)
+                else:
+                    review_dt = random_date_between(submitted_dt, NOW)
                 review_date = to_iso(review_dt)
                 admin_id = random.choice(["admin1", "admin2", "admin3"])
                 if status_name == "Verified":
                     admin_notes = "Verified against official PRC / institutional records."
                 elif status_name == "Dubious":
                     admin_notes = "Pending clearer supporting documentation from alumnus."
+                elif status_name == "Rejected":
+                    admin_notes = "Submission rejected: could not be verified against official records."
                 elif status_name == "Archived":
                     admin_notes = "Archived after annual alumni reporting cycle."
 

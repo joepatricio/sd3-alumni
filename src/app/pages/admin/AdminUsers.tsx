@@ -26,6 +26,7 @@ import {
 } from '@components/admin/adminFilterStorage';
 import { toast } from 'sonner';
 import { EditProfileForm } from '@components/user/EditProfileForm';
+import { getHallOfFameDegreeBadgeClass } from './adminHallOfFameHelpers';
 
 const USER_TABLE_COLUMNS = [
     { key: 'name', label: 'Name' },
@@ -237,7 +238,7 @@ export function AdminUsers() {
     const [searchTerm, setSearchTerm] = useState(initialFilters.searchTerm);
     const [searchBatch, setSearchBatch] = useState(initialFilters.searchBatch);
     const [searchReason, setSearchReason] = useState(initialFilters.searchReason);
-    const [selectedDegree, setSelectedDegree] = useState<string>(initialFilters.degree);
+    const [selectedDegrees, setSelectedDegrees] = useState<string[]>(initialFilters.degrees);
     const [batchRange, setBatchRange] = useState<string>(initialFilters.batchRange);
     const [customMinBatch, setCustomMinBatch] = useState<string>(initialFilters.customMinBatch);
     const [customMaxBatch, setCustomMaxBatch] = useState<string>(initialFilters.customMaxBatch);
@@ -248,7 +249,7 @@ export function AdminUsers() {
     const [appliedSearchTerm, setAppliedSearchTerm] = useState(initialFilters.searchTerm);
     const [appliedSearchBatch, setAppliedSearchBatch] = useState(initialFilters.searchBatch);
     const [appliedSearchReason, setAppliedSearchReason] = useState(initialFilters.searchReason);
-    const [appliedDegree, setAppliedDegree] = useState<string>(initialFilters.degree);
+    const [appliedDegrees, setAppliedDegrees] = useState<string[]>(initialFilters.degrees);
     const [appliedBatchRange, setAppliedBatchRange] = useState<string>(initialFilters.batchRange);
     const [appliedCustomMinBatch, setAppliedCustomMinBatch] = useState<string>(initialFilters.customMinBatch);
     const [appliedCustomMaxBatch, setAppliedCustomMaxBatch] = useState<string>(initialFilters.customMaxBatch);
@@ -258,10 +259,11 @@ export function AdminUsers() {
     // Sorting
     const [sortConfig, setSortConfig] = useState<{ key: string; direction: 'asc' | 'desc' } | null>(initialFilters.sortConfig);
 
-    // Column Visibility (all columns shown by default)
-    const [visibleColumns, setVisibleColumns] = useState<Record<UserColumnKey, boolean>>(() =>
-        createDefaultColumnVisibility(USER_TABLE_COLUMNS)
-    );
+    // Column Visibility (Board Performance hidden by default to keep table compact and trim payload)
+    const [visibleColumns, setVisibleColumns] = useState<Record<UserColumnKey, boolean>>(() => ({
+        ...createDefaultColumnVisibility(USER_TABLE_COLUMNS),
+        boardPerformance: false,
+    }));
 
     const visibleColumnsRef = useRef(visibleColumns);
     useEffect(() => {
@@ -313,7 +315,7 @@ export function AdminUsers() {
             searchTerm: appliedSearchTerm,
             searchBatch: appliedSearchBatch,
             searchReason: appliedSearchReason,
-            degree: appliedDegree,
+            degrees: appliedDegrees,
             batchRange: appliedBatchRange,
             customMinBatch: appliedCustomMinBatch,
             customMaxBatch: appliedCustomMaxBatch,
@@ -328,7 +330,7 @@ export function AdminUsers() {
         appliedSearchTerm,
         appliedSearchBatch,
         appliedSearchReason,
-        appliedDegree,
+        appliedDegrees,
         appliedBatchRange,
         appliedCustomMinBatch,
         appliedCustomMaxBatch,
@@ -369,8 +371,12 @@ export function AdminUsers() {
                 }
                 if (degreeData.length > 0) {
                     const validDegreeIds = new Set(['All', ...degreeData.map(d => d.id)]);
-                    setSelectedDegree(prev => (validDegreeIds.has(prev) ? prev : 'All'));
-                    setAppliedDegree(prev => (validDegreeIds.has(prev) ? prev : 'All'));
+                    const sanitizeDegreeSelection = (prev: string[]) => {
+                        const filtered = prev.filter(id => validDegreeIds.has(id));
+                        return filtered.length > 0 ? filtered : ['All'];
+                    };
+                    setSelectedDegrees(sanitizeDegreeSelection);
+                    setAppliedDegrees(sanitizeDegreeSelection);
                 }
             } catch (err) {
                 if (axios.isCancel(err) || (err as { code?: string })?.code === 'ERR_CANCELED' || controller.signal.aborted) {
@@ -402,7 +408,7 @@ export function AdminUsers() {
         setAppliedSearchTerm(searchTerm);
         setAppliedSearchBatch(searchBatch);
         setAppliedSearchReason(searchReason);
-        setAppliedDegree(selectedDegree);
+        setAppliedDegrees(selectedDegrees);
         setAppliedBatchRange(batchRange);
         setAppliedCustomMinBatch(customMinBatch);
         setAppliedCustomMaxBatch(customMaxBatch);
@@ -415,7 +421,7 @@ export function AdminUsers() {
         setSearchTerm('');
         setSearchBatch('');
         setSearchReason('');
-        setSelectedDegree('All');
+        setSelectedDegrees(['All']);
         setBatchRange('All Batches');
         setCustomMinBatch('');
         setCustomMaxBatch('');
@@ -424,7 +430,7 @@ export function AdminUsers() {
         setAppliedSearchTerm('');
         setAppliedSearchBatch('');
         setAppliedSearchReason('');
-        setAppliedDegree('All');
+        setAppliedDegrees(['All']);
         setAppliedBatchRange('All Batches');
         setAppliedCustomMinBatch('');
         setAppliedCustomMaxBatch('');
@@ -443,8 +449,11 @@ export function AdminUsers() {
         if (appliedSearchTerm) {
             profileFilter.userName = { contains: appliedSearchTerm };
         }
-        if (appliedDegree && appliedDegree !== 'All') {
-            profileFilter.degreeId = appliedDegree;
+        const activeDegrees = appliedDegrees.filter(d => d !== 'All');
+        if (activeDegrees.length === 1) {
+            profileFilter.degreeId = activeDegrees[0];
+        } else if (activeDegrees.length > 1) {
+            profileFilter.degreeId = { in: activeDegrees };
         }
 
         const currentYear = new Date().getFullYear();
@@ -506,6 +515,7 @@ export function AdminUsers() {
                     _where: Object.keys(whereClause).length > 0 ? JSON.stringify(whereClause) : undefined,
                     _boardFilter: appliedBoardFilter !== 'All' ? appliedBoardFilter : undefined,
                     _examKeyword: appliedExamKeyword.trim() ? appliedExamKeyword.trim() : undefined,
+                    _includeBoardPerformance: visibleColumnsRef.current.boardPerformance ? 'true' : undefined,
                 }
             });
 
@@ -633,6 +643,7 @@ export function AdminUsers() {
                     _where: Object.keys(whereClause).length > 0 ? JSON.stringify(whereClause) : undefined,
                     _boardFilter: appliedBoardFilter !== 'All' ? appliedBoardFilter : undefined,
                     _examKeyword: appliedExamKeyword.trim() ? appliedExamKeyword.trim() : undefined,
+                    _includeBoardPerformance: visibleColumns.boardPerformance ? 'true' : undefined,
                 },
                 signal
             });
@@ -702,7 +713,7 @@ export function AdminUsers() {
         const controller = new AbortController();
         fetchUsersList(controller.signal);
         return () => controller.abort();
-    }, [activeTab, appliedSearchTerm, appliedSearchBatch, appliedSearchReason, appliedDegree, appliedBatchRange, appliedCustomMinBatch, appliedCustomMaxBatch, appliedBoardFilter, appliedExamKeyword, sortConfig, currentPage, itemsPerPage]);
+    }, [activeTab, appliedSearchTerm, appliedSearchBatch, appliedSearchReason, appliedDegrees, appliedBatchRange, appliedCustomMinBatch, appliedCustomMaxBatch, appliedBoardFilter, appliedExamKeyword, visibleColumns.boardPerformance, sortConfig, currentPage, itemsPerPage]);
 
     const totalPages = Math.ceil(totalUsers / itemsPerPage);
     const paginatedUsers = users;
@@ -974,118 +985,6 @@ export function AdminUsers() {
                                     onKeyDown={(e) => { if (e.key === 'Enter') handleApplyFilters(); }}
                                 />
                             </div>
-                            <div className="sm:col-span-2 lg:col-span-5">
-                                <Select
-                                    value={selectedDegree}
-                                    onValueChange={(val) => {
-                                        setSelectedDegree(val);
-                                        setAppliedSearchTerm(searchTerm);
-                                        setAppliedSearchBatch(searchBatch);
-                                        setAppliedSearchReason(searchReason);
-                                        setAppliedDegree(val);
-                                        setAppliedBatchRange(batchRange);
-                                        setAppliedCustomMinBatch(customMinBatch);
-                                        setAppliedCustomMaxBatch(customMaxBatch);
-                                        setCurrentPage(1);
-                                    }}
-                                >
-                                    <SelectTrigger>
-                                        <SelectValue placeholder="All Degree Programs" />
-                                    </SelectTrigger>
-                                    <SelectContent>
-                                        <SelectItem value="All">All Degree Programs</SelectItem>
-                                        {degrees.map(d => (
-                                            <SelectItem key={d.id} value={d.id}>
-                                                {d.degreeAbbr} - {d.degreeName}
-                                            </SelectItem>
-                                        ))}
-                                    </SelectContent>
-                                </Select>
-                            </div>
-                            <div className="sm:col-span-1 lg:col-span-3">
-                                <Select value={batchRange} onValueChange={(val) => {
-                                    setBatchRange(val);
-                                    let min = '';
-                                    let max = '';
-                                    let sBatch = searchBatch;
-
-                                    if (val !== 'All Batches' && val !== 'Custom Range') {
-                                        const currentYear = new Date();
-                                        let yearsToSubtract = 0;
-                                        if (val === 'Past 3') yearsToSubtract = 3;
-                                        else if (val === 'Past 5') yearsToSubtract = 5;
-                                        else if (val === 'Past 10') yearsToSubtract = 10;
-                                        else if (val === 'Past 30') yearsToSubtract = 30;
-
-                                        if (yearsToSubtract > 0) {
-                                            max = format(currentYear, 'yyyy');
-                                            min = format(subYears(currentYear, yearsToSubtract), 'yyyy');
-                                            setCustomMaxBatch(max);
-                                            setCustomMinBatch(min);
-                                        }
-                                    } else if (val === 'All Batches') {
-                                        setCustomMinBatch('');
-                                        setCustomMaxBatch('');
-                                        setSearchBatch('');
-                                        sBatch = '';
-                                    }
-
-                                    if (val !== 'Custom Range') {
-                                        setAppliedSearchTerm(searchTerm);
-                                        setAppliedSearchBatch(sBatch);
-                                        setAppliedSearchReason(searchReason);
-                                        setAppliedDegree(selectedDegree);
-                                        setAppliedBatchRange(val);
-                                        setAppliedCustomMinBatch(min);
-                                        setAppliedCustomMaxBatch(max);
-                                        setCurrentPage(1);
-                                    }
-                                }}>
-                                    <SelectTrigger>
-                                        <SelectValue placeholder="All Batches" />
-                                    </SelectTrigger>
-                                    <SelectContent>
-                                        <SelectItem value="All Batches">All Batches</SelectItem>
-                                        <SelectItem value="Past 3">Past 3</SelectItem>
-                                        <SelectItem value="Past 5">Past 5</SelectItem>
-                                        <SelectItem value="Past 10">Past 10</SelectItem>
-                                        <SelectItem value="Past 30">Past 30</SelectItem>
-                                        <SelectItem value="Custom Range">Custom Range</SelectItem>
-                                    </SelectContent>
-                                </Select>
-                            </div>
-                            {batchRange === 'All Batches' ? (
-                                <div className="sm:col-span-1 lg:col-span-4">
-                                    <Input
-                                        placeholder="Batch year..."
-                                        value={searchBatch}
-                                        onChange={(e) => setSearchBatch(e.target.value)}
-                                        onKeyDown={(e) => { if (e.key === 'Enter') handleApplyFilters(); }}
-                                    />
-                                </div>
-                            ) : (
-                                // The earliest possible batch for Engineering is 1966.
-                                // For simplicity sake, the range entered here will not be validated.
-                                <div className="sm:col-span-1 lg:col-span-4 flex gap-2 items-center min-w-0">
-                                    <Input
-                                        placeholder="Min"
-                                        type="number"
-                                        value={customMinBatch}
-                                        onChange={(e) => setCustomMinBatch(e.target.value)}
-                                        disabled={batchRange !== 'Custom Range'}
-                                        className="w-full min-w-0"
-                                    />
-                                    <span className="text-gray-400 shrink-0">-</span>
-                                    <Input
-                                        placeholder="Max"
-                                        type="number"
-                                        value={customMaxBatch}
-                                        onChange={(e) => setCustomMaxBatch(e.target.value)}
-                                        disabled={batchRange !== 'Custom Range'}
-                                        className="w-full min-w-0"
-                                    />
-                                </div>
-                            )}
                             <div className="sm:col-span-1 lg:col-span-6">
                                 <Select
                                     value={boardFilter}
@@ -1114,6 +1013,157 @@ export function AdminUsers() {
                                     onChange={(e) => setExamKeyword(e.target.value)}
                                     onKeyDown={(e) => { if (e.key === 'Enter') handleApplyFilters(); }}
                                 />
+                            </div>
+
+                            {/* Dedicated Row: Batches */}
+                            <div className="col-span-full flex flex-col sm:flex-row sm:items-center gap-2 min-w-0">
+                                <span className="text-sm font-medium text-gray-700 w-28 shrink-0">Batches</span>
+                                <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 flex-1 min-w-0">
+                                    <Select value={batchRange} onValueChange={(val) => {
+                                        setBatchRange(val);
+                                        let min = '';
+                                        let max = '';
+                                        let sBatch = searchBatch;
+
+                                        if (val !== 'All Batches' && val !== 'Custom Range') {
+                                            const currentYear = new Date();
+                                            let yearsToSubtract = 0;
+                                            if (val === 'Past 3') yearsToSubtract = 3;
+                                            else if (val === 'Past 5') yearsToSubtract = 5;
+                                            else if (val === 'Past 10') yearsToSubtract = 10;
+                                            else if (val === 'Past 30') yearsToSubtract = 30;
+
+                                            if (yearsToSubtract > 0) {
+                                                max = format(currentYear, 'yyyy');
+                                                min = format(subYears(currentYear, yearsToSubtract), 'yyyy');
+                                                setCustomMaxBatch(max);
+                                                setCustomMinBatch(min);
+                                            }
+                                        } else if (val === 'All Batches') {
+                                            setCustomMinBatch('');
+                                            setCustomMaxBatch('');
+                                            setSearchBatch('');
+                                            sBatch = '';
+                                        }
+
+                                        if (val !== 'Custom Range') {
+                                            setAppliedSearchTerm(searchTerm);
+                                            setAppliedSearchBatch(sBatch);
+                                            setAppliedSearchReason(searchReason);
+                                            setAppliedDegrees(selectedDegrees);
+                                            setAppliedBatchRange(val);
+                                            setAppliedCustomMinBatch(min);
+                                            setAppliedCustomMaxBatch(max);
+                                            setCurrentPage(1);
+                                        }
+                                    }}>
+                                        <SelectTrigger className="w-[160px] shrink-0">
+                                            <SelectValue placeholder="All Batches" />
+                                        </SelectTrigger>
+                                        <SelectContent>
+                                            <SelectItem value="All Batches">All Batches</SelectItem>
+                                            <SelectItem value="Past 3">Past 3</SelectItem>
+                                            <SelectItem value="Past 5">Past 5</SelectItem>
+                                            <SelectItem value="Past 10">Past 10</SelectItem>
+                                            <SelectItem value="Past 30">Past 30</SelectItem>
+                                            <SelectItem value="Custom Range">Custom Range</SelectItem>
+                                        </SelectContent>
+                                    </Select>
+                                    {batchRange === 'All Batches' ? (
+                                        <Input
+                                            placeholder="Batch year..."
+                                            value={searchBatch}
+                                            onChange={(e) => setSearchBatch(e.target.value)}
+                                            onKeyDown={(e) => { if (e.key === 'Enter') handleApplyFilters(); }}
+                                            className="w-full sm:w-44"
+                                        />
+                                    ) : (
+                                        // The earliest possible batch for Engineering is 1966.
+                                        // For simplicity sake, the range entered here will not be validated.
+                                        <div className="flex gap-2 items-center min-w-0">
+                                            <Input
+                                                placeholder="Min"
+                                                type="number"
+                                                value={customMinBatch}
+                                                onChange={(e) => setCustomMinBatch(e.target.value)}
+                                                disabled={batchRange !== 'Custom Range'}
+                                                className="w-28 min-w-0"
+                                            />
+                                            <span className="text-gray-400 shrink-0">-</span>
+                                            <Input
+                                                placeholder="Max"
+                                                type="number"
+                                                value={customMaxBatch}
+                                                onChange={(e) => setCustomMaxBatch(e.target.value)}
+                                                disabled={batchRange !== 'Custom Range'}
+                                                className="w-28 min-w-0"
+                                            />
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+
+                            {/* Dedicated Row: Degree Program (multi-select matching Hall of Fame, without SEA only) */}
+                            <div className="col-span-full flex flex-col sm:flex-row sm:items-center gap-2 min-w-0">
+                                <span className="text-sm font-medium text-gray-700 w-28 shrink-0">
+                                    Degree Program
+                                </span>
+                                <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
+                                    <Button
+                                        variant={selectedDegrees.includes('All') ? 'default' : 'outline'}
+                                        className={selectedDegrees.includes('All')
+                                            ? 'border border-transparent bg-brand-secondary hover:bg-brand-secondary-hover text-white'
+                                            : 'border border-gray-300'}
+                                        onClick={() => {
+                                            setSelectedDegrees(['All']);
+                                            setAppliedDegrees(['All']);
+                                            setCurrentPage(1);
+                                        }}
+                                        size="sm"
+                                    >
+                                        All
+                                    </Button>
+                                    {degrees.map(d => {
+                                        const isSelected = selectedDegrees.includes(d.id);
+                                        return (
+                                            <Button
+                                                key={d.id}
+                                                variant={isSelected ? 'default' : 'outline'}
+                                                className={isSelected
+                                                    ? `border ${getHallOfFameDegreeBadgeClass(d.degreeAbbr)}`
+                                                    : 'border border-gray-300'}
+                                                title={`${d.degreeAbbr} - ${d.degreeName}`}
+                                                onClick={() => {
+                                                    let next: string[];
+                                                    if (selectedDegrees.includes(d.id)) {
+                                                        next = selectedDegrees.filter(id => id !== d.id);
+                                                        if (next.length === 0) next = ['All'];
+                                                    } else {
+                                                        next = [...selectedDegrees.filter(id => id !== 'All'), d.id];
+                                                    }
+                                                    setSelectedDegrees(next);
+                                                    setAppliedDegrees(next);
+                                                    setCurrentPage(1);
+                                                }}
+                                                size="sm"
+                                            >
+                                                {d.degreeAbbr}
+                                            </Button>
+                                        );
+                                    })}
+                                    <Button
+                                        variant="outline"
+                                        size="sm"
+                                        className="border border-gray-300"
+                                        onClick={() => {
+                                            setSelectedDegrees(['All']);
+                                            setAppliedDegrees(['All']);
+                                            setCurrentPage(1);
+                                        }}
+                                    >
+                                        Clear All
+                                    </Button>
+                                </div>
                             </div>
                         </div>
                     </div>

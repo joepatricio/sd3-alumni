@@ -105,6 +105,7 @@ export default function AppRoutes() {
                     <Route path="/profile/achievements" element={withSuspense(Achievements)} />
                     <Route path="/profile/achievements/:id" element={withSuspense(Achievements)} />
                     <Route path="/accomplishments" element={withSuspense(Accomplishments)} />
+                    <Route path="/accomplishments/:id/edit" element={withSuspense(Accomplishments)} />
                 </Route>
             </Route>
 

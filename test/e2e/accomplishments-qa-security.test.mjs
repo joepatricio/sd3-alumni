@@ -722,7 +722,7 @@ test('Milestone 5 QA Matrix — Section C: Data Integrity, Transactions, Concurr
         }
     });
 
-    await t.test('C4. Withdrawal boundary: DELETE allowed in Review (unlinks file), blocked in Verified/Dubious/Archived', async () => {
+    await t.test('C4. Withdrawal boundary: DELETE allowed in Review & Dubious (unlinks file), blocked in Verified/Archived', async () => {
         const user = fixtures.users.regularA;
         const f = new FormData();
         f.append('contactPhone', user.phone);
@@ -734,12 +734,13 @@ test('Milestone 5 QA Matrix — Section C: Data Integrity, Transactions, Concurr
             JSON.stringify([
                 { accomplishmentCategoryId: fixtures.categories['Other'], title: 'Withdraw In Review' },
                 { accomplishmentCategoryId: fixtures.categories['Other'], title: 'Withdraw Blocked Verified' },
-                { accomplishmentCategoryId: fixtures.categories['Other'], title: 'Withdraw Blocked Dubious' },
+                { accomplishmentCategoryId: fixtures.categories['Other'], title: 'Withdraw In Dubious' },
                 { accomplishmentCategoryId: fixtures.categories['Other'], title: 'Withdraw Blocked Archived' },
             ])
         );
         f.append('attachment_0', new Blob([VALID_JPEG_BUFFER], { type: 'image/jpeg' }), 'withdraw.jpg');
         f.append('attachment_1', new Blob([VALID_PDF_BUFFER], { type: 'application/pdf' }), 'keep.pdf');
+        f.append('attachment_2', new Blob([VALID_PNG_BUFFER], { type: 'image/png' }), 'dubious.png');
 
         const createRes = await fetch(`${env.apiUrl}/api/accomplishments`, {
             method: 'POST',
@@ -751,7 +752,41 @@ test('Milestone 5 QA Matrix — Section C: Data Integrity, Transactions, Concurr
 
         const reviewDiskPath = path.join(REPO_ROOT, reviewEntry.attachmentPath);
         const verifiedDiskPath = path.join(REPO_ROOT, verifiedEntry.attachmentPath);
+        const dubiousDiskPath = path.join(REPO_ROOT, dubiousEntry.attachmentPath);
         assert.equal(fs.existsSync(reviewDiskPath), true);
+        assert.equal(fs.existsSync(dubiousDiskPath), true);
+
+        // Owner CAN fetch single accomplishment via GET /api/accomplishments/:id; non-owner gets 403
+        const ownerGet = await fetch(`${env.apiUrl}/api/accomplishments/${dubiousEntry.id}`, {
+            headers: { Authorization: `Bearer ${user.token}` },
+        });
+        assert.equal(ownerGet.status, 200);
+        const otherGet = await fetch(`${env.apiUrl}/api/accomplishments/${dubiousEntry.id}`, {
+            headers: { Authorization: `Bearer ${fixtures.users.regularB.token}` },
+        });
+        assert.equal(otherGet.status, 403);
+
+        // Owner CAN edit via multipart PATCH (replace attachment -> unlinks old file, then remove attachment)
+        const patchForm = new FormData();
+        patchForm.append('title', 'Withdraw In Dubious Updated');
+        patchForm.append('accomplishmentCategoryId', fixtures.categories['Other']);
+        patchForm.append('publicationConsent', 'general_terms');
+        patchForm.append('contactPhone', user.phone);
+        patchForm.append('educationStatus', '1');
+        patchForm.append('attachment', new Blob([VALID_PDF_BUFFER], { type: 'application/pdf' }), 'replaced.pdf');
+
+        const patchRes = await fetch(`${env.apiUrl}/api/accomplishments/${dubiousEntry.id}`, {
+            method: 'PATCH',
+            headers: { Authorization: `Bearer ${user.token}` },
+            body: patchForm,
+        });
+        assert.equal(patchRes.status, 200);
+        const patchedEntry = await patchRes.json();
+        assert.equal(patchedEntry.title, 'Withdraw In Dubious Updated');
+        assert.equal(patchedEntry.attachmentOriginalName, 'replaced.pdf');
+        const replacedDiskPath = path.join(REPO_ROOT, patchedEntry.attachmentPath);
+        assert.equal(fs.existsSync(replacedDiskPath), true);
+        assert.equal(fs.existsSync(dubiousDiskPath), false, 'Replaced attachment must be unlinked from disk');
 
         // Non-owner cannot withdraw
         const otherDel = await fetch(`${env.apiUrl}/api/accomplishments/${reviewEntry.id}`, {
@@ -768,10 +803,52 @@ test('Milestone 5 QA Matrix — Section C: Data Integrity, Transactions, Concurr
         assert.equal(ownerDel.status, 200);
         assert.equal(fs.existsSync(reviewDiskPath), false, 'Withdrawn Review attachment must be deleted from disk');
 
-        // Admin transitions remaining 3 entries to Verified, Dubious, Archived
+        // Owner CANNOT self-verify via PATCH status
+        const selfVerifyRes = await fetch(`${env.apiUrl}/api/accomplishments/${dubiousEntry.id}`, {
+            method: 'PATCH',
+            headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${user.token}`,
+            },
+            body: JSON.stringify({ status: 'Verified' }),
+        });
+        assert.equal(selfVerifyRes.status, 400, 'Owner PATCH status=Verified must return 400');
+
+        // Admin transitions dubiousEntry to Dubious -> owner CAN archive via PATCH { status: 'Archived' }
+        const dubiousStRes = await fetch(`${env.apiUrl}/api/admin/accomplishments/${dubiousEntry.id}/status`, {
+            method: 'PATCH',
+            headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${adminToken}`,
+            },
+            body: JSON.stringify({ status: 'Dubious', adminNotes: 'Marked Dubious' }),
+        });
+        assert.equal(dubiousStRes.status, 200);
+
+        const dubiousArchiveRes = await fetch(`${env.apiUrl}/api/accomplishments/${dubiousEntry.id}`, {
+            method: 'PATCH',
+            headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${user.token}`,
+            },
+            body: JSON.stringify({ status: 'Archived' }),
+        });
+        assert.equal(dubiousArchiveRes.status, 200, `Owner PATCH status=Archived on Dubious must return 200, got ${dubiousArchiveRes.status}`);
+        const archivedBody = await dubiousArchiveRes.json();
+        assert.equal(archivedBody.status?.statusName, 'Archived');
+        assert.equal(fs.existsSync(replacedDiskPath), true, 'Archiving via PATCH must preserve attachment on disk');
+
+        // Archived entry must no longer appear in GET /api/accomplishments/me
+        const meAfterArchive = await fetch(`${env.apiUrl}/api/accomplishments/me`, {
+            headers: { Authorization: `Bearer ${user.token}` },
+        });
+        assert.equal(meAfterArchive.status, 200);
+        const meItems = await meAfterArchive.json();
+        assert.equal(meItems.some((item) => item.id === dubiousEntry.id), false, 'Archived entry must be hidden from /api/accomplishments/me');
+
+        // Admin transitions remaining 2 entries to Verified, Archived -> owner DELETE must return 400
         for (const [entry, statusName] of [
             [verifiedEntry, 'Verified'],
-            [dubiousEntry, 'Dubious'],
             [archivedEntry, 'Archived'],
         ]) {
             const stRes = await fetch(`${env.apiUrl}/api/admin/accomplishments/${entry.id}/status`, {
