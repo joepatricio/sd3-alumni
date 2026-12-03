@@ -190,6 +190,25 @@ test('POST /api/upload rejects missing, SVG, spoofed, HEIC-undecodable, and over
     });
 });
 
+test('POST /api/upload enforces contentLimiter rate limiting by default', async () => {
+    // 8 requests were already sent above; remaining quota (2) returns 400, then 11th returns 429
+    let hitRateLimit = false;
+    let rateLimitHeader = null;
+    for (let i = 0; i < 4; i++) {
+        const res = await fetch(`${env.apiUrl}/api/upload`, { method: 'POST', body: new FormData() });
+        rateLimitHeader = res.headers.get('ratelimit-limit') || rateLimitHeader;
+        if (res.status === 429) {
+            hitRateLimit = true;
+            const body = await res.json();
+            assert.match(body.error, /too many content creation attempts/i);
+            break;
+        }
+        assert.equal(res.status, 400);
+    }
+    assert.equal(rateLimitHeader, '10');
+    assert.equal(hitRateLimit, true, 'Expected POST /api/upload to return 429 once contentLimiter ceiling is reached');
+});
+
 test('Vite dev server transforms ImageUpload, imageCropUtils, api.ts, and all callers cleanly', async () => {
     const modules = [
         '/src/app/components/user/imageCropUtils.ts',

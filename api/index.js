@@ -268,8 +268,8 @@ const RATE_LIMIT_AUTH_WINDOW_MS = 15 * 60 * 1000;
 const RATE_LIMIT_CONTENT_WINDOW_MS = 60 * 60 * 1000;
 const RATE_LIMIT_AUTH_MAX = 5;
 const RATE_LIMIT_CONTENT_MAX = 10;
-// Set to false to re-enable rate limiting outside load testing
-const RATE_LIMIT_DISABLED = true;
+// Set RATE_LIMIT_DISABLED=true in the environment only during load testing
+const RATE_LIMIT_DISABLED = process.env.RATE_LIMIT_DISABLED === 'true';
 
 // Maximum number of registered users on the platform. 
 // Set to Infinity to disable this limit.
@@ -449,7 +449,45 @@ const handleImageUploadMiddleware = (req, res, next) => {
     });
 };
 
-app.post('/api/upload', handleImageUploadMiddleware, async (req, res) => {
+const authLimiter = rateLimit({
+    windowMs: RATE_LIMIT_AUTH_WINDOW_MS,
+    max: RATE_LIMIT_DISABLED ? 999999999 : RATE_LIMIT_AUTH_MAX, // Allows unlimited authentication attempts when disabled
+    skip: () => RATE_LIMIT_DISABLED, // Completely bypasses limiter during test
+    standardHeaders: true,
+    legacyHeaders: false,
+    skipSuccessfulRequests: !RATE_LIMIT_DISABLED,
+    message: { error: 'Too many authentication attempts from this IP, please try again after 15 minutes' }
+});
+
+const contentLimiter = rateLimit({
+    windowMs: RATE_LIMIT_CONTENT_WINDOW_MS,
+    max: RATE_LIMIT_DISABLED ? 999999999 : RATE_LIMIT_CONTENT_MAX, // Allows unlimited content creation when disabled
+    skip: () => RATE_LIMIT_DISABLED, // Completely bypasses limiter during test
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req) => {
+        // Limit by user ID if authenticated (either from decoded token in headers or req user object)
+        const authHeader = req.headers['authorization'];
+        let token = authHeader && authHeader.split(' ')[1];
+        if (!token || token === 'null' || token === 'undefined') {
+            token = req.cookies?.token || req.cookies?.adminToken;
+        }
+        if (token) {
+            try {
+                const decoded = jwt.verify(token, process.env.JWT_SECRET);
+                if (decoded && (decoded.id || decoded.userId)) {
+                    return decoded.id || decoded.userId;
+                }
+            } catch {
+                // Ignore token errors here, fallback to IP
+            }
+        }
+        return ipKeyGenerator(req.ip ?? '');
+    },
+    message: { error: 'Too many content creation attempts, please try again later' }
+});
+
+app.post('/api/upload', contentLimiter, handleImageUploadMiddleware, async (req, res) => {
     if (!req.file || !req.file.buffer || req.file.buffer.length === 0) {
         return res.status(400).json({ error: 'No file uploaded' });
     }
@@ -588,44 +626,6 @@ const getAdminId = (req) => {
 // =======================
 // AUTH ROUTES & CUSTOM OVERRIDES
 // =======================
-
-const authLimiter = rateLimit({
-    windowMs: RATE_LIMIT_AUTH_WINDOW_MS,
-    max: RATE_LIMIT_DISABLED ? 999999999 : RATE_LIMIT_AUTH_MAX, // Allows unlimited authentication attempts when disabled
-    skip: () => RATE_LIMIT_DISABLED, // Completely bypasses limiter during test
-    standardHeaders: true,
-    legacyHeaders: false,
-    skipSuccessfulRequests: !RATE_LIMIT_DISABLED,
-    message: { error: 'Too many authentication attempts from this IP, please try again after 15 minutes' }
-});
-
-const contentLimiter = rateLimit({
-    windowMs: RATE_LIMIT_CONTENT_WINDOW_MS,
-    max: RATE_LIMIT_DISABLED ? 999999999 : RATE_LIMIT_CONTENT_MAX, // Allows unlimited content creation when disabled
-    skip: () => RATE_LIMIT_DISABLED, // Completely bypasses limiter during test
-    standardHeaders: true,
-    legacyHeaders: false,
-    keyGenerator: (req) => {
-        // Limit by user ID if authenticated (either from decoded token in headers or req user object)
-        const authHeader = req.headers['authorization'];
-        let token = authHeader && authHeader.split(' ')[1];
-        if (!token || token === 'null' || token === 'undefined') {
-            token = req.cookies?.token || req.cookies?.adminToken;
-        }
-        if (token) {
-            try {
-                const decoded = jwt.verify(token, process.env.JWT_SECRET);
-                if (decoded && (decoded.id || decoded.userId)) {
-                    return decoded.id || decoded.userId;
-                }
-            } catch {
-                // Ignore token errors here, fallback to IP
-            }
-        }
-        return ipKeyGenerator(req.ip ?? '');
-    },
-    message: { error: 'Too many content creation attempts, please try again later' }
-});
 
 app.post('/api/auth/check-email', authLimiter, async (req, res) => {
     try {

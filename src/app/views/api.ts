@@ -73,6 +73,7 @@ api.interceptors.request.use(config => {
             (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('token') : null);
         const isAdminContext = typeof window !== 'undefined' && window.location.pathname.startsWith('/admin');
         const isHallOfFameRoute = Boolean(config.url && /^(api\/)?hallOfFame([/?]|$)/.test(config.url));
+        const isUploadRoute = Boolean(config.url && /^(api\/)?upload([/?]|$)/.test(config.url));
         const isAdminRoute = config.url?.startsWith('admin/') ||
             config.url?.startsWith('api/admin/') ||
             config.url?.startsWith('auth/admin/') ||
@@ -80,7 +81,8 @@ api.interceptors.request.use(config => {
             (isAdminContext && (
                 config.url?.startsWith('accomplishments/') ||
                 config.url?.startsWith('api/accomplishments/') ||
-                isHallOfFameRoute
+                isHallOfFameRoute ||
+                isUploadRoute
             ));
         const token = isAdminRoute ? adminToken : userToken;
 
