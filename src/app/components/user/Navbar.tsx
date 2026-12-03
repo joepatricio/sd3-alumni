@@ -1,6 +1,10 @@
 import { Link } from 'react-router-dom';
 
-export function Navbar() {
+interface NavbarProps {
+  onNavigate?: () => void;
+}
+
+export function Navbar({ onNavigate }: NavbarProps) {
   const navLinks = [
     { label: 'Alumni Directory', href: '/directory' },
     { label: 'Events', href: '/events' },
@@ -23,6 +27,7 @@ export function Navbar() {
                 target={link.href.startsWith('http') || link.href.startsWith('/uploads/') ? '_blank' : '_self'}
                 rel={link.href.startsWith('http') || link.href.startsWith('/uploads/') ? 'noopener noreferrer' : undefined}
                 reloadDocument={link.href.startsWith('/uploads/')}
+                onClick={onNavigate}
                 className="text-gray-700 hover:text-brand-primary transition-colors font-medium whitespace-nowrap"
               >
                 {link.label}
@@ -34,6 +39,7 @@ export function Navbar() {
           <div className="hidden lg:block ml-auto">
             <Link
               to="/donate"
+              onClick={onNavigate}
               className="bg-brand-accent text-white px-6 py-2 rounded-full hover:bg-brand-accent-hover transition-colors font-semibold"
             >
               Donate

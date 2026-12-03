@@ -1,21 +1,37 @@
 import { User, Menu, X, Bell } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
-import { useState, useEffect, useCallback } from "react";
+import {
+  useState,
+  useEffect,
+  useCallback,
+  type RefObject,
+  type PointerEventHandler,
+} from "react";
 import { useAuth } from "@/app/views/auth";
 import { api, unwrapListResponse } from "@/app/views/api";
 
 interface TopBarProps {
   isMenuOpen: boolean;
   setIsMenuOpen: (open: boolean) => void;
+  containerRef?: RefObject<HTMLDivElement | null>;
+  toggleButtonRef?: RefObject<HTMLButtonElement | null>;
+  onPointerEnter?: PointerEventHandler<HTMLDivElement>;
+  onPointerLeave?: PointerEventHandler<HTMLDivElement>;
 }
 
 export function TopBar({
   isMenuOpen,
   setIsMenuOpen,
+  containerRef,
+  toggleButtonRef,
+  onPointerEnter,
+  onPointerLeave,
 }: TopBarProps) {
   const { isLoggedIn, session } = useAuth();
   const [unreadCount, setUnreadCount] = useState(0);
   const location = useLocation();
+
+  const closeMenu = () => setIsMenuOpen(false);
 
   const fetchUnread = useCallback(() => {
     if (isLoggedIn && session?.userId) {
@@ -38,14 +54,23 @@ export function TopBar({
   }, [fetchUnread]);
 
   return (
-    <div className="bg-brand-primary text-white py-3 px-4 md:px-8 sticky top-0 left-0 right-0 z-50 shadow-md">
+    <div
+      ref={containerRef}
+      onPointerEnter={onPointerEnter}
+      onPointerLeave={onPointerLeave}
+      className="bg-brand-primary text-white py-3 px-4 md:px-8 sticky top-0 left-0 right-0 z-50 shadow-md"
+    >
       <div className="max-w-6xl mx-auto flex justify-between items-center">
         <div className="flex items-center gap-4">
           {/* Hamburger Menu */}
           <button
+            ref={toggleButtonRef}
+            type="button"
             onClick={() => setIsMenuOpen(!isMenuOpen)}
             className="hover:bg-white/10 p-2 rounded transition-colors"
             aria-label="Menu"
+            aria-expanded={isMenuOpen}
+            aria-controls="mega-menu"
           >
             {isMenuOpen ? (
               <X className="w-6 h-6" />
@@ -55,7 +80,7 @@ export function TopBar({
           </button>
 
           {/* Logo */}
-          <Link to="/" className="favi-alum">
+          <Link to="/" onClick={closeMenu} className="favi-alum">
             <div className="flex items-center gap-2">
               <img
                 src="/images/alumni-logo.jpg"
@@ -74,6 +99,7 @@ export function TopBar({
           {isLoggedIn && (
             <Link
               to="/notifications"
+              onClick={closeMenu}
               className="relative flex items-center justify-center hover:text-brand-accent transition-colors"
             >
               <Bell className="w-5 h-5" />
@@ -87,6 +113,7 @@ export function TopBar({
           {/* Login/Profile */}
           <Link
             to={isLoggedIn ? "/profile" : "/login"}
+            onClick={closeMenu}
             className="flex items-center gap-2 hover:text-brand-accent transition-colors"
           >
             <User className="w-4 h-4" />
