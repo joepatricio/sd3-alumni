@@ -122,20 +122,27 @@ test('UI E2E: ImageUpload supports interactive crop, zoom, drag-pan, repeat sele
             const inputSelector = 'input[data-testid="image-upload-input"]';
             await page.waitForSelector(inputSelector, { timeout: 15000 });
 
-            // Verify iOS-friendly input styling (NOT display: none) and associated label
+            // Verify iOS-friendly input styling (NOT display: none), associated label,
+            // and preview avatar tap target (with remove button kept outside the label)
             const inputMeta = await page.evaluate((sel) => {
                 const input = document.querySelector(sel);
                 const style = input ? getComputedStyle(input) : null;
                 const label = input?.id ? document.querySelector(`label[for="${input.id}"]`) : null;
+                const previewLabel = document.querySelector('label[data-testid="image-upload-preview-label"]');
+                const removeBtn = document.querySelector('button[aria-label="Remove image"]');
                 return {
                     exists: Boolean(input),
                     display: style?.display || null,
                     hasLabel: Boolean(label),
+                    previewLabelMatchesInput: Boolean(previewLabel && input?.id && previewLabel.getAttribute('for') === input.id),
+                    removeBtnOutsideLabel: Boolean(!removeBtn || !previewLabel?.contains(removeBtn)),
                 };
             }, inputSelector);
             assert.equal(inputMeta.exists, true);
             assert.notEqual(inputMeta.display, 'none', 'File input must not use display:none (breaks iOS Safari picker)');
             assert.equal(inputMeta.hasLabel, true, 'File input must have an explicit <label htmlFor=...>');
+            assert.equal(inputMeta.previewLabelMatchesInput, true, 'Preview avatar should be wrapped in <label htmlFor=...> for iOS tap affordance');
+            assert.equal(inputMeta.removeBtnOutsideLabel, true, 'Remove button must stay outside preview <label> to avoid accidental picker launches');
 
             // Capture multipart Content-Type header sent to /api/upload
             let uploadContentType = '';
@@ -235,6 +242,31 @@ test('UI E2E: ImageUpload supports interactive crop, zoom, drag-pan, repeat sele
                 `Expected cropped red half (R>180, B<60), got R=${meanRed.toFixed(1)}, B=${meanBlue.toFixed(1)}`
             );
 
+            // Verify clicking "Crop & Zoom" on the already-cached preview hydrates naturalSize cleanly
+            await page.evaluate(() => {
+                const btn = Array.from(document.querySelectorAll('button')).find((b) =>
+                    b.textContent?.includes('Crop & Zoom')
+                );
+                btn?.click();
+            });
+            await page.waitForSelector('[data-testid="image-crop-dialog"]', { timeout: 10000 });
+            await page.waitForFunction(
+                () => {
+                    const btn = document.querySelector('[data-testid="image-crop-apply"]');
+                    return Boolean(btn && !btn.disabled);
+                },
+                { timeout: 10000 }
+            );
+            await page.evaluate(() => {
+                const buttons = Array.from(document.querySelectorAll('[data-testid="image-crop-dialog"] button'));
+                const cancelBtn = buttons.find((b) => b.textContent?.trim() === 'Cancel');
+                cancelBtn?.click();
+            });
+            await page.waitForFunction(
+                () => !document.querySelector('[data-testid="image-crop-dialog"]'),
+                { timeout: 10000 }
+            );
+
             // Verify re-selecting the exact same file opens the crop modal again (input.value reset fix for iOS)
             const fileInputAgain = await page.$(inputSelector);
             await fileInputAgain.uploadFile(samplePngPath);
@@ -302,6 +334,64 @@ test('UI E2E: ImageUpload supports interactive crop, zoom, drag-pan, repeat sele
             assert.equal(dialogGeom.viewportFitsX, true, `Crop viewport overflows mobile width: ${JSON.stringify(dialogGeom)}`);
             assert.equal(dialogGeom.applyVisibleY, true, `Apply button overflows mobile height: ${JSON.stringify(dialogGeom)}`);
             assert.equal(dialogGeom.touchAction, 'none', 'Crop viewport must set touch-action: none for smooth touch drag/pinch');
+
+            assertNoErrors();
+        } finally {
+            await page.close();
+        }
+    });
+
+    await t.test('mobile landscape 667x375 viewport: crop modal stays bounded vertically and scrolls to Apply & Upload', async () => {
+        const { page, assertNoErrors } = await createTrackedPage(browser, {
+            viewport: { width: 667, height: 375, isMobile: true, hasTouch: true },
+        });
+        try {
+            await authenticateUserPage(page, env.baseUrl, regularUser);
+            await page.goto(`${env.baseUrl}/profile/edit`, { waitUntil: 'networkidle2' });
+
+            const inputSelector = 'input[data-testid="image-upload-input"]';
+            await page.waitForSelector(inputSelector, { timeout: 15000 });
+
+            const fileInput = await page.$(inputSelector);
+            await fileInput.uploadFile(samplePngPath);
+
+            await page.waitForSelector('[data-testid="image-crop-dialog"]', { timeout: 10000 });
+            await page.waitForFunction(
+                () => {
+                    const btn = document.querySelector('[data-testid="image-crop-apply"]');
+                    return Boolean(btn && !btn.disabled);
+                },
+                { timeout: 10000 }
+            );
+
+            const overflow = await checkDocumentOverflow(page);
+            assert.equal(overflow.hasOverflow, false, `Landscape crop modal caused horizontal overflow: ${JSON.stringify(overflow)}`);
+
+            const landscapeGeom = await page.evaluate(() => {
+                const dialog = document.querySelector('[data-testid="image-crop-dialog"]');
+                const applyBtn = document.querySelector('[data-testid="image-crop-apply"]');
+                if (!dialog || !applyBtn) return null;
+                const dStyle = getComputedStyle(dialog);
+                const dRect = dialog.getBoundingClientRect();
+                // Scroll dialog to bottom to ensure footer actions are reachable
+                dialog.scrollTop = dialog.scrollHeight;
+                const bRectAfterScroll = applyBtn.getBoundingClientRect();
+                return {
+                    overflowY: dStyle.overflowY,
+                    dialogHeight: dRect.height,
+                    viewportHeight: window.innerHeight,
+                    dialogFitsY: dRect.top >= -1 && dRect.bottom <= window.innerHeight + 1,
+                    applyReachableAfterScroll:
+                        bRectAfterScroll.top >= dRect.top - 1 &&
+                        bRectAfterScroll.bottom <= dRect.bottom + 1 &&
+                        bRectAfterScroll.bottom <= window.innerHeight + 1,
+                };
+            });
+
+            assert.ok(landscapeGeom, 'Landscape dialog geometry should be measurable');
+            assert.equal(landscapeGeom.overflowY, 'auto', `Crop dialog must allow vertical scrolling on short viewports: ${JSON.stringify(landscapeGeom)}`);
+            assert.equal(landscapeGeom.dialogFitsY, true, `Crop dialog overflows landscape viewport height: ${JSON.stringify(landscapeGeom)}`);
+            assert.equal(landscapeGeom.applyReachableAfterScroll, true, `Apply button must be reachable via scroll on 667x375 landscape: ${JSON.stringify(landscapeGeom)}`);
 
             assertNoErrors();
         } finally {

@@ -24,7 +24,12 @@ export interface SourceCropRect {
 export const MIN_CROP_ZOOM = 1;
 export const MAX_CROP_ZOOM = 4;
 export const MAX_CLIENT_SOURCE_FILE_BYTES = 25 * 1024 * 1024; // Allow large raw mobile photos before cropping
+export const MAX_DIRECT_UPLOAD_FILE_BYTES = 15 * 1024 * 1024; // Matches server POST /api/upload 15 MB ceiling when crop is disabled
 export const MAX_UPLOAD_OUTPUT_BYTES = 5 * 1024 * 1024; // Target <= 5 MB after client-side crop/compression
+
+export function getMaxClientFileBytes(enableCrop: boolean): number {
+    return enableCrop ? MAX_CLIENT_SOURCE_FILE_BYTES : MAX_DIRECT_UPLOAD_FILE_BYTES;
+}
 
 const IMAGE_FILE_EXTENSIONS = new Set([
     '.jpg',

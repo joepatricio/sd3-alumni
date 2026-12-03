@@ -11,9 +11,12 @@ import {
     computeRenderedImageSize,
     computeSourceCropRect,
     getFileExtension,
+    getMaxClientFileBytes,
     isHeifFile,
     isSupportedImageFile,
+    MAX_CLIENT_SOURCE_FILE_BYTES,
     MAX_CROP_ZOOM,
+    MAX_DIRECT_UPLOAD_FILE_BYTES,
     MIN_CROP_ZOOM,
     zoomAroundPoint,
 } from '../../src/app/components/user/imageCropUtils.ts';
@@ -34,6 +37,10 @@ test('file validation handles iOS HEIC, empty MIME, and rejects SVG / non-images
     assert.equal(isSupportedImageFile({ name: 'vector.svg', type: '' }), false);
     assert.equal(isSupportedImageFile({ name: 'notes.pdf', type: 'application/pdf' }), false);
     assert.equal(isSupportedImageFile({ name: 'script.js', type: 'text/javascript' }), false);
+
+    assert.equal(getMaxClientFileBytes(true), MAX_CLIENT_SOURCE_FILE_BYTES);
+    assert.equal(getMaxClientFileBytes(false), MAX_DIRECT_UPLOAD_FILE_BYTES);
+    assert.equal(MAX_DIRECT_UPLOAD_FILE_BYTES, 15 * 1024 * 1024);
 });
 
 test('cover scale, rendered size, and pan clamping prevent empty edges', () => {

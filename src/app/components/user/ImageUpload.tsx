@@ -18,9 +18,9 @@ import {
     computeCropBoxSize,
     computeRenderedImageSize,
     getFileExtension,
+    getMaxClientFileBytes,
     isHeifFile,
     isSupportedImageFile,
-    MAX_CLIENT_SOURCE_FILE_BYTES,
     MAX_CROP_ZOOM,
     MIN_CROP_ZOOM,
     renderCroppedImageFile,
@@ -188,6 +188,31 @@ export function ImageUpload({
         };
     }, [isCropOpen, cropShape]);
 
+    // Defensively hydrate naturalSize for cached same-origin images where WebKit/iOS Safari
+    // may mark img.complete === true before React's onLoad callback fires reliably.
+    useEffect(() => {
+        if (!isCropOpen || !pendingSource || naturalSize || cropLoadError) return;
+        let rafId: number | null = null;
+        const hydrateIfComplete = () => {
+            const img = cropImageRef.current;
+            if (!img) {
+                rafId = requestAnimationFrame(hydrateIfComplete);
+                return;
+            }
+            if (img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
+                setNaturalSize({
+                    width: img.naturalWidth,
+                    height: img.naturalHeight,
+                });
+                setCropLoadError(null);
+            }
+        };
+        hydrateIfComplete();
+        return () => {
+            if (rafId !== null) cancelAnimationFrame(rafId);
+        };
+    }, [isCropOpen, pendingSource, naturalSize, cropLoadError]);
+
     // Re-clamp pan offsets whenever the crop viewport resizes
     useEffect(() => {
         if (!naturalSize) return;
@@ -278,8 +303,10 @@ export function ImageUpload({
             toast.error('Please select a valid image file (JPG, PNG, WebP, GIF, or HEIC).');
             return;
         }
-        if (file.size > MAX_CLIENT_SOURCE_FILE_BYTES) {
-            toast.error('Image is too large (max 25 MB). Please choose a smaller photo.');
+        const maxAllowedBytes = getMaxClientFileBytes(enableCrop);
+        if (file.size > maxAllowedBytes) {
+            const maxMb = Math.round(maxAllowedBytes / (1024 * 1024));
+            toast.error(`Image is too large (max ${maxMb} MB). Please choose a smaller photo.`);
             return;
         }
 
@@ -572,20 +599,23 @@ export function ImageUpload({
                 ) : previewUrl ? (
                     <div className="w-full flex flex-col items-center gap-3">
                         <div className={cn('relative', cropShape === 'round' ? 'w-40 h-40' : 'w-full h-48')}>
-                            <div
+                            <label
+                                htmlFor={inputId}
+                                title="Click to change photo"
+                                data-testid="image-upload-preview-label"
                                 className={cn(
-                                    'w-full h-full overflow-hidden bg-gray-100',
+                                    'block w-full h-full overflow-hidden bg-gray-100 cursor-pointer group transition-colors',
                                     cropShape === 'round'
-                                        ? 'rounded-full border-2 border-gray-200 shadow-sm'
-                                        : 'rounded-lg',
+                                        ? 'rounded-full border-2 border-gray-200 hover:border-brand-primary shadow-sm'
+                                        : 'rounded-lg border border-transparent hover:border-brand-primary',
                                 )}
                             >
                                 <img
                                     src={previewUrl}
                                     alt="Preview"
-                                    className="w-full h-full object-cover"
+                                    className="w-full h-full object-cover group-hover:opacity-90 transition-opacity"
                                 />
-                            </div>
+                            </label>
                             <button
                                 type="button"
                                 onClick={clearImage}
@@ -643,7 +673,7 @@ export function ImageUpload({
                 }}
             >
                 <DialogContent
-                    className="z-[60] max-w-[calc(100%-1.5rem)] sm:max-w-lg p-4 sm:p-6"
+                    className="z-[60] max-w-[calc(100%-1.5rem)] sm:max-w-lg max-h-[90dvh] overflow-y-auto p-4 sm:p-6"
                     data-testid="image-crop-dialog"
                 >
                     <DialogHeader>
@@ -690,12 +720,16 @@ export function ImageUpload({
                                         onLoad={(e) => {
                                             const img = e.currentTarget;
                                             if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-                                                setNaturalSize({
-                                                    width: img.naturalWidth,
-                                                    height: img.naturalHeight,
+                                                setNaturalSize((prev) => {
+                                                    if (prev && prev.width === img.naturalWidth && prev.height === img.naturalHeight) {
+                                                        return prev;
+                                                    }
+                                                    return {
+                                                        width: img.naturalWidth,
+                                                        height: img.naturalHeight,
+                                                    };
                                                 });
                                                 setCropLoadError(null);
-                                                setCropState(DEFAULT_CROP_STATE);
                                             } else {
                                                 setCropLoadError('Unable to read image dimensions. Please choose a different image.');
                                             }
