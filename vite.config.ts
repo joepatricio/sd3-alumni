@@ -24,10 +24,29 @@ export default defineConfig(({ mode }) => {
         '@prisma-client': path.resolve(__dirname, './prisma/generated'),
       },
     },
+    // Restrict dependency pre-bundling scan to the app's real HTML entry so Vite
+    // does not crawl stray HTML files in docs/, test/, or the local Python venv
+    // (which keeps vite:dep-scan running and throws on server.close() / q + enter).
+    optimizeDeps: {
+      entries: ['index.html'],
+    },
     // The reverse proxy and dev tunnel hosts are strictly scoped to development mode
     // and will not be configured during production builds
     ...(isDev && {
       server: {
+        watch: {
+          ignored: [
+            '**/Lib/**',
+            '**/Include/**',
+            '**/Scripts/**',
+            '**/docs/**',
+            '**/test/**',
+            '**/uploads/**',
+            '**/prisma/**',
+            '**/api/**',
+            '**/.temp-repair/**',
+          ],
+        },
         allowedHosts: [
           'localhost',
           'winjoe.local',
