@@ -146,7 +146,7 @@ export function getDegreeBadgeClass(degree?: string | null): string {
 export function getDepartmentLogo(degreeAbbr?: string | null): string {
     const normalized = (degreeAbbr || '').trim().toUpperCase();
     if (DEPARTMENT_LOGO_ABBRS.has(normalized)) {
-        return `/images/logos/${normalized.toLowerCase()}.png`;
+        return `/images/logos/${normalized.toLowerCase()}.jpg`;
     }
     return '/images/logos/sea.png';
 }

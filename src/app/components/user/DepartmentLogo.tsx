@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { getDepartmentLogo } from '@/app/views/formatters';
 import usjrLogo from '@/assets/usjr-logo.png';
 
-const SEA_LOGO_PATH = '/images/logos/sea.png';
+const SEA_LOGO_PATH = '/images/logos/sea.jpg';
 
 export interface DepartmentLogoProps {
     degreeAbbr?: string | null;
