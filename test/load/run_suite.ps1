@@ -115,5 +115,5 @@ if ($LASTEXITCODE -ne 0) {
 
 Write-Host "`n================================================================" -ForegroundColor Green
 Write-Host "  STRESS TEST COMPLETE!" -ForegroundColor Green
-Write-Host "  Report saved to: docs/stress_test_report.xlsx" -ForegroundColor Green
+Write-Host "  Report saved to: docs/load-testing/stress_test_report.xlsx" -ForegroundColor Green
 Write-Host "================================================================" -ForegroundColor Green

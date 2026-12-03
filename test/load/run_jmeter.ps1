@@ -658,7 +658,7 @@ if ($ExcelReport) {
     if (-not (Test-Path $GenReportScript)) {
         throw "Excel report generator not found: $GenReportScript"
     }
-    $EffectiveExcelPath = if ($ExcelOutPath) { $ExcelOutPath } else { Join-Path $RepoRoot "docs\jmeter_stress_test_report.xlsx" }
+    $EffectiveExcelPath = if ($ExcelOutPath) { $ExcelOutPath } else { Join-Path $RepoRoot "docs\load-testing\jmeter_stress_test_report.xlsx" }
     $VenvPython = Resolve-VenvPython -RootDir $RepoRoot
     Write-Host "[*] Generating JMeter-only Excel workbook..." -ForegroundColor Cyan
     & $VenvPython $GenReportScript --source jmeter --no-locust --baseline $SummaryJsonPath --out $EffectiveExcelPath

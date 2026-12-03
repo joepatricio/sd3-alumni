@@ -12,7 +12,7 @@
       report granularity) concurrently in parallel with Locust Persona simulations.
 
     Phase 3 (Reporting):
-      Generates docs/stress_test_report.xlsx via openpyxl and exports a multi-tab
+      Generates docs/load-testing/stress_test_report.xlsx via openpyxl and exports a multi-tab
       PDF (test/load/results/load_test_report.pdf) where each non-empty HTML tab
       occupies 1 full page with all collapsible graphs expanded.
 
@@ -377,7 +377,7 @@ try {
     Write-Host ("Phase 1 Coverage : {0} samples | Errs: {1} | 401: {2}" -f $CovJson.totalSamples, $CovJson.totalFailed, $CovJson.total401)
     Write-Host ("Phase 2 JMeter   : {0} total ({1} load) | Errs: {2} | 401: {3}" -f $LoadJson.totalSamples, $LoadJson.loadSamples, $LoadJson.totalFailed, $LoadJson.total401)
     Write-Host ("Phase 2 Locust   : {0} calls | Errs: {1} (5xx: {2}, Exc: {3}) | 401: {4}" -f $LocustCalls, $LocustErrs, $LocustJson.summary.count5xx, $LocustExcs, $Locust401)
-    Write-Host ("Excel Report     : {0}" -f (Join-Path $RepoRoot "docs\stress_test_report.xlsx"))
+    Write-Host ("Excel Report     : {0}" -f (Join-Path $RepoRoot "docs\load-testing\stress_test_report.xlsx"))
     Write-Host ("JMeter HTML      : {0}" -f (Join-Path $HtmlReportDir "index.html"))
     Write-Host ("Locust HTML      : {0}" -f $LocustHtmlPath)
     if (-not $SkipPdf) {

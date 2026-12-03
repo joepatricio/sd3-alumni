@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
 Excel Stress Test Report Generator (openpyxl)
-Target: docs/stress_test_report.xlsx
-Complies with docs/stress-test_guidelines.md:
+Target: docs/load-testing/stress_test_report.xlsx
+Complies with docs/load-testing/stress-test_guidelines.md:
   1. Executive Summary & SQLite Sustainability Verdict
   2. Latency Evolution & Scaling (with native Excel charts)
   3. Transaction List & Route Rankings (Most Time Consuming, Slowest, Highest Traffic)
@@ -20,7 +20,7 @@ from typing import Dict, List, Any, Optional, Tuple
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.dirname(os.path.dirname(SCRIPT_DIR))
 RESULTS_DIR = os.path.join(SCRIPT_DIR, "results")
-REPORT_PATH = os.path.join(PROJECT_ROOT, "docs", "stress_test_report.xlsx")
+REPORT_PATH = os.path.join(PROJECT_ROOT, "docs", "load-testing", "stress_test_report.xlsx")
 
 try:
     import openpyxl
