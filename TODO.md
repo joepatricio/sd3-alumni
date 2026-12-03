@@ -7,6 +7,6 @@
 * Read-only clefLogs tab for admins
 * This thing for Bulletin, Events and Hero https://stackoverflow.com/questions/59100931/maintaining-state-and-scroll-position-in-react Its already sort of working without extra work?
     * Seems fine on desktop but doesnt work as expected in phones
-    * 'Load More' sucks on mobile environments and I neither understand nor care.
+    * 'Load More' sucks on mobile environments.
 * UX stuff (Mobile testing, happy pathing, toasts everywhere)
 * Microinteractions (e.g. hover effects, button clicks, alumni directory, etc.)
