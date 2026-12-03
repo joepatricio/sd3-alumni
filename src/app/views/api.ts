@@ -46,7 +46,9 @@ api.interceptors.request.use(config => {
     // Let the browser/XHR attach the exact multipart boundary for FormData payloads
     // (critical on iOS Safari where manual or default Content-Type headers break multipart parsing).
     if (typeof FormData !== 'undefined' && config.data instanceof FormData) {
-        if (headers?.delete && typeof headers.delete === 'function') {
+        if (headers?.set && typeof headers.set === 'function') {
+            headers.set('Content-Type', false);
+        } else if (headers?.delete && typeof headers.delete === 'function') {
             headers.delete('Content-Type');
         } else if (headers) {
             delete headers['Content-Type'];

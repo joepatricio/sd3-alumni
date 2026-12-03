@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
 import {
     applyPinchGesture,
     buildCroppedFileName,
@@ -9,6 +10,7 @@ import {
     computeCropBoxSize,
     computeOutputDimensions,
     computeRenderedImageSize,
+    computeResponsiveCropMaxHeight,
     computeSourceCropRect,
     getFileExtension,
     getMaxClientFileBytes,
@@ -18,6 +20,7 @@ import {
     MAX_CROP_ZOOM,
     MAX_DIRECT_UPLOAD_FILE_BYTES,
     MIN_CROP_ZOOM,
+    renderCroppedImageFile,
     zoomAroundPoint,
 } from '../../src/app/components/user/imageCropUtils.ts';
 
@@ -186,4 +189,75 @@ test('computeCropBoxSize, computeOutputDimensions, buildCroppedFileName, and cla
     assert.equal(buildCroppedFileName('IMG 0001.HEIC', 'image/jpeg'), 'IMG-0001-cropped.jpg');
     assert.equal(buildCroppedFileName('avatar.png', 'image/png'), 'avatar-cropped.png');
     assert.equal(buildCroppedFileName(undefined, 'image/jpeg'), 'image-cropped.jpg');
+
+    // Responsive crop max-height caps short landscape viewports without shrinking desktop/portrait
+    assert.equal(computeResponsiveCropMaxHeight(800, 300), 300);
+    assert.equal(computeResponsiveCropMaxHeight(812, 300), 300);
+    assert.equal(computeResponsiveCropMaxHeight(375, 300), 157);
+    assert.equal(computeResponsiveCropMaxHeight(200, 300), 120);
+    assert.equal(computeResponsiveCropMaxHeight(NaN, 280), 280);
+});
+
+test('renderCroppedImageFile rejects unloaded zero-dimension images cleanly', async () => {
+    await assert.rejects(
+        () =>
+            renderCroppedImageFile({
+                image: { naturalWidth: 0, naturalHeight: 0 } as HTMLImageElement,
+                cropBox: { width: 200, height: 200 },
+                state: { zoom: 1, offsetX: 0, offsetY: 0 },
+                aspectRatio: 1,
+                maxOutputDimension: 800,
+            }),
+        /not loaded/i,
+    );
+});
+
+test('api request interceptor strips Content-Type for FormData payloads and preserves JSON default', async () => {
+    registerHooks({
+        load(url, context, nextLoad) {
+            const res = nextLoad(url, context);
+            if (res.source && url.includes('/src/app/')) {
+                const src = typeof res.source === 'string'
+                    ? res.source
+                    : Buffer.from(res.source).toString('utf8');
+                if (src.includes('import.meta.env')) {
+                    return {
+                        ...res,
+                        source: `Object.assign(import.meta, { env: { VITE_API_BASE_URL: '/api/' } });\n${src}`,
+                    };
+                }
+            }
+            return res;
+        },
+    });
+
+    const { api } = await import('../../src/app/views/api.ts');
+    const capturedHeaders: Array<Record<string, unknown>> = [];
+
+    const mockAdapter = async (config: Record<string, unknown>) => {
+        const hdrs = config.headers as { toJSON?: () => Record<string, unknown> } | Record<string, unknown>;
+        capturedHeaders.push(typeof hdrs?.toJSON === 'function' ? hdrs.toJSON() : { ...hdrs });
+        return { data: { ok: true }, status: 200, statusText: 'OK', headers: {}, config };
+    };
+
+    const form = new FormData();
+    form.append('image', new Blob(['x'], { type: 'image/jpeg' }), 'photo.jpg');
+
+    // Default FormData request should have no Content-Type header after request interceptor (XHR sets multipart boundary)
+    await api.post('/upload', form, { transformRequest: [], adapter: mockAdapter as never });
+    assert.equal(capturedHeaders[0]['Content-Type'], undefined);
+    assert.equal(capturedHeaders[0]['content-type'], undefined);
+
+    // Explicit manual multipart/form-data header (e.g. Accomplishments.tsx) should also be stripped
+    await api.post('/accomplishments', form, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+        transformRequest: [],
+        adapter: mockAdapter as never,
+    });
+    assert.equal(capturedHeaders[1]['Content-Type'], undefined);
+    assert.equal(capturedHeaders[1]['content-type'], undefined);
+
+    // Regular JSON payload should keep application/json
+    await api.post('/profiles', { userName: 'Test' }, { transformRequest: [], adapter: mockAdapter as never });
+    assert.equal(capturedHeaders[2]['Content-Type'], 'application/json');
 });

@@ -283,6 +283,28 @@ test('UI E2E: ImageUpload supports interactive crop, zoom, drag-pan, repeat sele
                 { timeout: 10000 }
             );
 
+            // Persist the uploaded profile picture via "Accept Changes" and confirm it survives reload
+            const patchProfilePromise = page.waitForResponse(
+                (res) => res.url().includes('/api/profiles/') && res.request().method() === 'PATCH',
+                { timeout: 15000 }
+            );
+            await page.evaluate(() => {
+                const submitBtn = Array.from(document.querySelectorAll('button[type="submit"]')).find((b) =>
+                    b.textContent?.includes('Accept Changes')
+                );
+                submitBtn?.click();
+            });
+            const patchRes = await patchProfilePromise;
+            assert.equal(patchRes.status(), 200, 'Saving profile with cropped avatar must return 200');
+
+            await page.goto(`${env.baseUrl}/profile/edit`, { waitUntil: 'networkidle2' });
+            await page.waitForSelector('label[data-testid="image-upload-preview-label"] img', { timeout: 15000 });
+            const persistedSrc = await page.$eval(
+                'label[data-testid="image-upload-preview-label"] img',
+                (img) => img.getAttribute('src') || ''
+            );
+            assert.equal(persistedSrc, uploadedUrl, 'Persisted profile avatar should survive page reload');
+
             assertNoErrors();
         } finally {
             await page.close();
@@ -369,16 +391,19 @@ test('UI E2E: ImageUpload supports interactive crop, zoom, drag-pan, repeat sele
 
             const landscapeGeom = await page.evaluate(() => {
                 const dialog = document.querySelector('[data-testid="image-crop-dialog"]');
+                const viewport = document.querySelector('[data-testid="image-crop-viewport"]');
                 const applyBtn = document.querySelector('[data-testid="image-crop-apply"]');
-                if (!dialog || !applyBtn) return null;
+                if (!dialog || !viewport || !applyBtn) return null;
                 const dStyle = getComputedStyle(dialog);
                 const dRect = dialog.getBoundingClientRect();
+                const vRect = viewport.getBoundingClientRect();
                 // Scroll dialog to bottom to ensure footer actions are reachable
                 dialog.scrollTop = dialog.scrollHeight;
                 const bRectAfterScroll = applyBtn.getBoundingClientRect();
                 return {
                     overflowY: dStyle.overflowY,
                     dialogHeight: dRect.height,
+                    cropViewportHeight: vRect.height,
                     viewportHeight: window.innerHeight,
                     dialogFitsY: dRect.top >= -1 && dRect.bottom <= window.innerHeight + 1,
                     applyReachableAfterScroll:
@@ -390,6 +415,10 @@ test('UI E2E: ImageUpload supports interactive crop, zoom, drag-pan, repeat sele
 
             assert.ok(landscapeGeom, 'Landscape dialog geometry should be measurable');
             assert.equal(landscapeGeom.overflowY, 'auto', `Crop dialog must allow vertical scrolling on short viewports: ${JSON.stringify(landscapeGeom)}`);
+            assert.ok(
+                landscapeGeom.cropViewportHeight <= 180,
+                `Crop viewport (touch-action:none) should shrink on 667x375 landscape to avoid trapping touch scroll: ${JSON.stringify(landscapeGeom)}`
+            );
             assert.equal(landscapeGeom.dialogFitsY, true, `Crop dialog overflows landscape viewport height: ${JSON.stringify(landscapeGeom)}`);
             assert.equal(landscapeGeom.applyReachableAfterScroll, true, `Apply button must be reachable via scroll on 667x375 landscape: ${JSON.stringify(landscapeGeom)}`);
 

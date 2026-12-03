@@ -17,6 +17,7 @@ import {
     clampPanOffset,
     computeCropBoxSize,
     computeRenderedImageSize,
+    computeResponsiveCropMaxHeight,
     getFileExtension,
     getMaxClientFileBytes,
     isHeifFile,
@@ -115,6 +116,9 @@ export function ImageUpload({
     const [naturalSize, setNaturalSize] = useState<Size2D | null>(null);
     const [cropLoadError, setCropLoadError] = useState<string | null>(null);
     const [stageContainerWidth, setStageContainerWidth] = useState<number>(320);
+    const [viewportHeight, setViewportHeight] = useState<number>(() =>
+        typeof window !== 'undefined' ? (window.visualViewport?.height || window.innerHeight) : 800,
+    );
 
     const cropImageRef = useRef<HTMLImageElement | null>(null);
     const stageWrapperRef = useRef<HTMLDivElement | null>(null);
@@ -123,10 +127,11 @@ export function ImageUpload({
     const cropStateRef = useRef<CropState>(cropState);
     cropStateRef.current = cropState;
 
+    const baseCropMaxHeight = cropShape === 'round' ? 300 : 280;
     const cropBox = computeCropBoxSize(
         stageContainerWidth,
         resolvedAspectRatio,
-        cropShape === 'round' ? 300 : 280,
+        computeResponsiveCropMaxHeight(viewportHeight, baseCropMaxHeight),
     );
     const cropBoxRef = useRef<Size2D>(cropBox);
     cropBoxRef.current = cropBox;
@@ -155,6 +160,14 @@ export function ImageUpload({
         let observer: ResizeObserver | null = null;
         let rafId: number | null = null;
 
+        const updateViewportHeight = () => {
+            if (typeof window === 'undefined') return;
+            const nextHeight = window.visualViewport?.height || window.innerHeight;
+            if (nextHeight > 0) {
+                setViewportHeight(nextHeight);
+            }
+        };
+
         const updateWidth = () => {
             const el = stageWrapperRef.current;
             if (!el) return;
@@ -171,6 +184,7 @@ export function ImageUpload({
                 return;
             }
             updateWidth();
+            updateViewportHeight();
             if (typeof ResizeObserver !== 'undefined') {
                 observer = new ResizeObserver(updateWidth);
                 observer.observe(el);
@@ -180,11 +194,15 @@ export function ImageUpload({
         };
 
         attach();
+        window.addEventListener('resize', updateViewportHeight);
+        window.visualViewport?.addEventListener('resize', updateViewportHeight);
 
         return () => {
             if (rafId !== null) cancelAnimationFrame(rafId);
             if (observer) observer.disconnect();
             window.removeEventListener('resize', updateWidth);
+            window.removeEventListener('resize', updateViewportHeight);
+            window.visualViewport?.removeEventListener('resize', updateViewportHeight);
         };
     }, [isCropOpen, cropShape]);
 
@@ -292,10 +310,9 @@ export function ImageUpload({
         setNaturalSize(null);
         setCropLoadError(null);
         setCropState(DEFAULT_CROP_STATE);
-        setPendingSource((prev) => {
-            revokePendingSource(prev);
-            return null;
-        });
+        revokePendingSource(pendingSourceRef.current);
+        pendingSourceRef.current = null;
+        setPendingSource(null);
     }, [revokePendingSource]);
 
     const openCropForFile = useCallback((file: File) => {
@@ -319,16 +336,16 @@ export function ImageUpload({
         const ext = getFileExtension(file.name);
         const preferPng = file.type === 'image/png' || ext === '.png';
 
-        setPendingSource((prev) => {
-            revokePendingSource(prev);
-            return {
-                src: objectUrl,
-                isObjectUrl: true,
-                originalFileName: file.name || 'image.jpg',
-                preferPng,
-                originalFile: file,
-            };
-        });
+        const nextSource: PendingCropSource = {
+            src: objectUrl,
+            isObjectUrl: true,
+            originalFileName: file.name || 'image.jpg',
+            preferPng,
+            originalFile: file,
+        };
+        revokePendingSource(pendingSourceRef.current);
+        pendingSourceRef.current = nextSource;
+        setPendingSource(nextSource);
         setNaturalSize(null);
         setCropLoadError(null);
         setCropState(DEFAULT_CROP_STATE);
@@ -349,16 +366,16 @@ export function ImageUpload({
         const baseName = cleanPath.split('/').pop() || 'image.jpg';
         const preferPng = getFileExtension(baseName) === '.png';
 
-        setPendingSource((prev) => {
-            revokePendingSource(prev);
-            return {
-                src: previewUrl,
-                isObjectUrl: false,
-                originalFileName: baseName,
-                preferPng,
-                originalFile: null,
-            };
-        });
+        const nextSource: PendingCropSource = {
+            src: previewUrl,
+            isObjectUrl: false,
+            originalFileName: baseName,
+            preferPng,
+            originalFile: null,
+        };
+        revokePendingSource(pendingSourceRef.current);
+        pendingSourceRef.current = nextSource;
+        setPendingSource(nextSource);
         setNaturalSize(null);
         setCropLoadError(null);
         setCropState(DEFAULT_CROP_STATE);
@@ -386,6 +403,7 @@ export function ImageUpload({
 
     const handleDragOver = (e: React.DragEvent) => {
         e.preventDefault();
+        if (isUploading) return;
         setIsDragging(true);
     };
 
@@ -397,6 +415,7 @@ export function ImageUpload({
     const handleDrop = (e: React.DragEvent) => {
         e.preventDefault();
         setIsDragging(false);
+        if (isUploading) return;
         const file = e.dataTransfer.files?.[0];
         if (file) {
             openCropForFile(file);
@@ -658,7 +677,9 @@ export function ImageUpload({
                         <Upload className={cn('w-8 h-8 mb-2', isDragging ? 'text-brand-primary' : 'text-gray-400')} />
                         <p className="text-sm text-gray-600 font-medium">{placeholderText}</p>
                         <p className="text-xs text-gray-400 mt-1">
-                            PNG, JPG, WebP, or HEIC (automatically cropped &amp; optimized)
+                            {enableCrop
+                                ? 'PNG, JPG, WebP, or HEIC (automatically cropped & optimized)'
+                                : 'PNG, JPG, WebP, or GIF (max 15 MB)'}
                         </p>
                     </label>
                 )}

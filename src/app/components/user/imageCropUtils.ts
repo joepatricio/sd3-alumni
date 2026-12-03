@@ -31,6 +31,19 @@ export function getMaxClientFileBytes(enableCrop: boolean): number {
     return enableCrop ? MAX_CLIENT_SOURCE_FILE_BYTES : MAX_DIRECT_UPLOAD_FILE_BYTES;
 }
 
+/**
+ * Computes a responsive max height for the crop viewport so short/landscape mobile
+ * viewports (e.g., iPhone 667x375) keep the touch-action:none crop box compact
+ * instead of filling the entire scrollable dialog and trapping vertical scroll.
+ */
+export function computeResponsiveCropMaxHeight(viewportHeight: number, baseMaxHeight: number): number {
+    const safeBase = Math.max(120, Math.floor(Number.isFinite(baseMaxHeight) ? baseMaxHeight : 300));
+    if (!Number.isFinite(viewportHeight) || viewportHeight <= 0 || viewportHeight >= 600) {
+        return safeBase;
+    }
+    return Math.min(safeBase, Math.max(120, Math.floor(viewportHeight * 0.42)));
+}
+
 const IMAGE_FILE_EXTENSIONS = new Set([
     '.jpg',
     '.jpeg',
@@ -369,6 +382,10 @@ export async function renderCroppedImageFile(options: {
         width: image.naturalWidth,
         height: image.naturalHeight,
     };
+
+    if (natural.width <= 0 || natural.height <= 0) {
+        throw new Error('Image is not loaded yet.');
+    }
 
     const sourceRect = computeSourceCropRect(natural, cropBox, state);
     const outSize = computeOutputDimensions(sourceRect, aspectRatio, maxOutputDimension);
