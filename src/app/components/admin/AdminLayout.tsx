@@ -5,6 +5,7 @@ import ScrollToTop from '../ScrollToTop';
 import { api } from '@/app/views/api';
 import { adminLoaders, prefetchAdminRoutes } from '@/app/AppRoutes';
 import { clearAllAdminFilters } from '@components/admin/adminFilterStorage';
+import { ThemeToggle } from '@components/ThemeToggle';
 
 
 import { formatDate } from '@/app/views/formatters';
@@ -222,6 +223,7 @@ export function AdminLayout() {
                 <header className="h-16 bg-white shadow-sm flex items-center justify-between px-8 z-0">
                     <AdminClock />
                     <div className="flex items-center gap-4">
+                        <ThemeToggle variant="surface" />
                         <div className="flex items-center gap-3">
                             <div className="w-9 h-9 rounded-full bg-gray-200 flex items-center justify-center text-brand-primary font-bold">
                                 {avatarLetter}

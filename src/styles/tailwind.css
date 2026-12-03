@@ -15,11 +15,11 @@
   --color-brand-secondary-hover: #2d7a4f;
   --color-brand-accent: #d4af37;
   --color-brand-accent-hover: #c19b2a;
-  --color-brand-surface: #f9fafb;
-  --color-brand-surface-card: #ffffff;
-  --color-brand-text-base: #1f2937;
-  --color-brand-text-muted: #4b5563;
-  --color-brand-footer: #E4E2DC;
+  --color-brand-surface: var(--brand-surface);
+  --color-brand-surface-card: var(--brand-surface-card);
+  --color-brand-text-base: var(--brand-text-base);
+  --color-brand-text-muted: var(--brand-text-muted);
+  --color-brand-footer: var(--brand-footer);
 
   /* Redeclare brand colors as primary colors for shadcn */
   --color-primary: var(--color-brand-primary);

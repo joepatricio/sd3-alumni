@@ -175,8 +175,8 @@ const MarqueeCard: React.FC<MarqueeCardProps> = ({ item, singleRow }) => {
             transition={{ duration: isLowPower ? 0.3 : 0.6, ease: "easeOut" }}
             className="absolute inset-0 z-0 pointer-events-none"
           >
-            <div className="absolute inset-0 bg-gradient-to-tr from-gray-200/90 via-gray-100/70 to-gray-200/90 animate-pulse" />
-            <div className="absolute inset-0 -translate-x-full bg-gradient-to-r from-transparent via-white/50 to-transparent animate-hero-shimmer will-change-transform" />
+            <div className="absolute inset-0 bg-gradient-to-tr from-gray-200/90 via-gray-100/70 to-gray-200/90 dark:from-slate-800/90 dark:via-slate-700/70 dark:to-slate-800/90 animate-pulse" />
+            <div className="absolute inset-0 -translate-x-full bg-gradient-to-r from-transparent via-white/50 dark:via-slate-500/20 to-transparent animate-hero-shimmer will-change-transform" />
           </motion.div>
         )}
       </AnimatePresence>
@@ -267,8 +267,8 @@ const SkeletonCard: React.FC<{ singleRow?: boolean }> = ({ singleRow }) => (
         : "h-44 w-64 sm:h-52 sm:w-76 md:h-56 md:w-84"
     )}
   >
-    <div className="absolute inset-0 bg-gradient-to-tr from-gray-200/80 via-gray-100/60 to-gray-200/80 animate-pulse" />
-    <div className="absolute inset-0 -translate-x-full bg-gradient-to-r from-transparent via-white/50 to-transparent animate-hero-shimmer will-change-transform" />
+    <div className="absolute inset-0 bg-gradient-to-tr from-gray-200/80 via-gray-100/60 to-gray-200/80 dark:from-slate-800/80 dark:via-slate-700/60 dark:to-slate-800/80 animate-pulse" />
+    <div className="absolute inset-0 -translate-x-full bg-gradient-to-r from-transparent via-white/50 dark:via-slate-500/20 to-transparent animate-hero-shimmer will-change-transform" />
     <div className="absolute bottom-3 left-3 flex items-center gap-1.5 rounded-full bg-white/80 px-3 py-1 shadow-xs backdrop-blur-xs">
       <div className="h-3 w-3 rounded-full bg-gray-300/80 animate-pulse" />
       <div className="h-2.5 w-16 rounded-full bg-gray-300/80 animate-pulse" />
@@ -436,7 +436,7 @@ export const AnimatedMarqueeHero: React.FC<AnimatedMarqueeHeroProps> = ({
   return (
     <section
       className={cn(
-        "relative w-full overflow-x-clip bg-gradient-to-b from-gray-50/70 via-white to-gray-50/40 py-16 md:py-24",
+        "relative w-full overflow-x-clip bg-gradient-to-b from-gray-50/70 via-white to-gray-50/40 dark:from-slate-950/90 dark:via-slate-900 dark:to-slate-900 py-16 md:py-24",
         className
       )}
     >
@@ -542,7 +542,7 @@ export const AnimatedMarqueeHero: React.FC<AnimatedMarqueeHeroProps> = ({
 
           <Link
             to={secondaryCtaLink}
-            className="group inline-flex items-center gap-2.5 rounded-full border-2 border-brand-secondary bg-white/90 px-8 py-3.5 text-base font-semibold text-brand-secondary shadow-sm transition-all duration-200 hover:bg-brand-secondary hover:text-white active:scale-95"
+            className="group inline-flex items-center gap-2.5 rounded-full border-2 border-brand-secondary bg-white/90 px-8 py-3.5 text-base font-semibold text-brand-secondary shadow-sm transition-all duration-200 hover:bg-brand-secondary hover:text-white dark:border-emerald-400 dark:bg-emerald-950/60 dark:text-emerald-200 dark:hover:bg-brand-secondary dark:hover:text-white active:scale-95"
           >
             <span>{secondaryCtaText}</span>
             <Sparkles className="h-4 w-4 text-brand-accent transition-transform duration-200 group-hover:rotate-12" />
@@ -566,8 +566,8 @@ export const AnimatedMarqueeHero: React.FC<AnimatedMarqueeHeroProps> = ({
         }
       >
         {/* Universal edge gradient fades (zero compositor overhead, 100% reliable across all browsers & GPUs) */}
-        <div className="pointer-events-none absolute inset-y-0 left-0 z-20 w-10 sm:w-16 md:w-28 bg-gradient-to-r from-gray-50 via-gray-50/80 to-transparent" />
-        <div className="pointer-events-none absolute inset-y-0 right-0 z-20 w-10 sm:w-16 md:w-28 bg-gradient-to-l from-gray-50 via-gray-50/80 to-transparent" />
+        <div className="pointer-events-none absolute inset-y-0 left-0 z-20 w-10 sm:w-16 md:w-28 bg-gradient-to-r from-gray-50 via-gray-50/80 to-transparent dark:from-slate-900 dark:via-slate-900/80" />
+        <div className="pointer-events-none absolute inset-y-0 right-0 z-20 w-10 sm:w-16 md:w-28 bg-gradient-to-l from-gray-50 via-gray-50/80 to-transparent dark:from-slate-900 dark:via-slate-900/80" />
         <div className="grid grid-cols-1 grid-rows-1 [&>*]:col-start-1 [&>*]:row-start-1">
           <AnimatePresence>
             {isEmpty ? (

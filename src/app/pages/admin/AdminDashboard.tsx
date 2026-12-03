@@ -741,7 +741,7 @@ export function AdminDashboard() {
                                                                     </Pie>
                                                                     <RechartsTooltip
                                                                         formatter={(val: unknown) => [`${val} bulletins`, 'Count']}
-                                                                        contentStyle={{ backgroundColor: '#ffffff', borderRadius: '8px', borderColor: '#e2e8f0', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)' }}
+                                                                        contentStyle={{ backgroundColor: 'var(--popover)', color: 'var(--popover-foreground)', borderRadius: '8px', borderColor: 'var(--border)', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)' }}
                                                                     />
                                                                 </PieChart>
                                                             </ResponsiveContainer>
@@ -811,7 +811,7 @@ export function AdminDashboard() {
                                                                     </Pie>
                                                                     <RechartsTooltip
                                                                         formatter={(val: unknown) => [`${val} events`, 'Count']}
-                                                                        contentStyle={{ backgroundColor: '#ffffff', borderRadius: '8px', borderColor: '#e2e8f0', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)' }}
+                                                                        contentStyle={{ backgroundColor: 'var(--popover)', color: 'var(--popover-foreground)', borderRadius: '8px', borderColor: 'var(--border)', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)' }}
                                                                     />
                                                                 </PieChart>
                                                             </ResponsiveContainer>

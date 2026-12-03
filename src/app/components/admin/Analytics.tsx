@@ -309,7 +309,7 @@ export function Analytics({
                                                 ))}
                                             </Pie>
                                             <RechartsTooltip
-                                                contentStyle={{ backgroundColor: 'white', color: 'black', borderRadius: '8px', borderColor: '#e2e8f0', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)' }}
+                                                contentStyle={{ backgroundColor: 'var(--popover)', color: 'var(--popover-foreground)', borderRadius: '8px', borderColor: 'var(--border)', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)' }}
                                                 formatter={(val: unknown, name: unknown, item: { payload?: { fullName?: string; name?: string } }) => [
                                                     `${val} alumni`,
                                                     item?.payload?.fullName ? `${item.payload.fullName} (${item.payload.name})` : String(name)
@@ -393,7 +393,7 @@ export function Analytics({
                                             </Pie>
                                             <RechartsTooltip
                                                 formatter={(val: unknown) => [`${val} alumni`, 'Count']}
-                                                contentStyle={{ backgroundColor: 'white', color: 'black', borderRadius: '8px', borderColor: '#e2e8f0', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)' }}
+                                                contentStyle={{ backgroundColor: 'var(--popover)', color: 'var(--popover-foreground)', borderRadius: '8px', borderColor: 'var(--border)', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)' }}
                                             />
                                         </PieChart>
                                     </ResponsiveContainer>
@@ -470,7 +470,7 @@ export function Analytics({
                                             </Pie>
                                             <RechartsTooltip
                                                 formatter={(val: unknown) => [`${val} profiles`, 'Count']}
-                                                contentStyle={{ backgroundColor: 'white', color: 'black', borderRadius: '8px', borderColor: '#e2e8f0', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)' }}
+                                                contentStyle={{ backgroundColor: 'var(--popover)', color: 'var(--popover-foreground)', borderRadius: '8px', borderColor: 'var(--border)', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)' }}
                                             />
                                         </PieChart>
                                     </ResponsiveContainer>

@@ -111,10 +111,10 @@ const DonationTableRow = memo(({
 DonationTableRow.displayName = 'DonationTableRow';
 
 const RECHARTS_TOOLTIP_CONTENT_STYLE = {
-    backgroundColor: 'white',
-    color: 'black',
+    backgroundColor: 'var(--popover)',
+    color: 'var(--popover-foreground)',
     borderRadius: '8px',
-    borderColor: '#e2e8f0',
+    borderColor: 'var(--border)',
     boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)',
 } as const;
 
